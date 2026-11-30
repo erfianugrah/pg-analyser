@@ -236,7 +236,7 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
 - **Inventory** - edge functions (with per-function invocation stats: request
   volume, 5xx rate, execution time), storage buckets + object usage
 - **Infra metrics** - the COMPLETE scrape (node_exporter + postgres_exporter +
-  pgbouncer + supavisor + gotrue + realtime + postgREST, ~321 families) captured
+  pgbouncer + supavisor + gotrue + realtime + postgREST, 334 families in the 2026-11-30 live capture) captured
   in full to `analysis.json`; no curation. The HTML report shows endpoint
   availability and the number of parsed metric samples, not a curated metric slice.
   The whole corpus is in the data + the history store. 30-day
@@ -734,7 +734,7 @@ a sweep.
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `no access token` / `no PAT and no --db-url`         | Set the PAT (https://supabase.com/dashboard/account/tokens), or pass a superuser `--db-url` for no-PAT mode.                         |
 | `cannot read project <ref>` / 401                    | Wrong ref or the token lacks access to that project's org.                                                                           |
-| `no Chrome/Chromium found`                           | Install `chromium`, or `export PG_ANALYSER_CHROME=/path/to/chrome`. `analyze`/`report` work without it - only `pdf` needs it.             |
+| `no Chrome/Chromium found`                           | Install `chromium`, or `export PG_ANALYSER_CHROME=/path/to/chrome`. `analyze`/`report` work without it. `pdf` and single-project `full` need it; multi-project sweeps warn `no PDF` and continue. |
 | `no analysis.json in <dir>`                          | Run `analyze` (or `full`) before `report`/`pdf`/`narrate`.                                                                           |
 | `narrate needs an LLM: set PG_ANALYSER_LLM_...`           | Set `PG_ANALYSER_LLM_BASE_URL` + `PG_ANALYSER_LLM_MODEL` (see the Narrative section).                                                          |
 | Log says advisor lint SQL drifted / catalog stale    | Re-vendor `src/splinter.sql` from `supabase/splinter`, or re-review `docs/heuristics.md`. Advisory only; `--no-sync-check` skips it. |
@@ -746,9 +746,11 @@ a sweep.
 
 Anything derived from `pg_stat_*` counters (unused indexes, dead tuples,
 cache hit, "no vacuum on record", "0 live rows") is relative to the
-**cumulative-statistics window**, shown in the report's Infrastructure panel
-as "Stats window". Postgres resets every counter and every vacuum/analyze
-timestamp when it starts from an unclean shutdown, a crash or a recovery, so a
+**cumulative-statistics window**. Infrastructure shows two: "Stats window"
+(pg_stat_statements age) and "Table stats window" (pg_stat_database reset).
+Table-level signals and finding windows use the latter first, falling back to
+the former. Postgres resets counters and vacuum/analyze timestamps when it
+starts from an unclean shutdown, a crash or a recovery, so a
 10-day window means "since then", not "ever". Titles say so where it matters
 ("no vacuum on record in the ~10d stats window"), and findings carry a
 low-confidence caveat below a 7-day window. The report header names the

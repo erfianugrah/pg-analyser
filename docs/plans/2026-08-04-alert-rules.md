@@ -1,7 +1,6 @@
 # Prometheus alerting-rule pack - implementation plan
 
-**Status (stocktake 2026-11-30T14:39Z): Tasks 1-7 SHIPPED; Task 8 tracked on
-work-pg-analyser#28.** `src/alerts.ts` + `docs/alerts.md` (first commits
+**Status (stocktake 2026-11-30T15:09Z): Tasks 1-8 SHIPPED.** `src/alerts.ts` + `docs/alerts.md` (first commits
 0465679, 7295975; later 2afdfb6, 1c2a96d). `bun run check:alerts` and
 `acceptance/b1-alert-exprs` pass. The completed checkboxes were ticked in this
 pass; the code, its tests and docs/alerts.md are the record.
@@ -1762,7 +1761,11 @@ accepts every expression.
 
 ### Task 8: confirm the eight unconfirmed families against a live scrape
 
-Follow-up card: work-pg-analyser#28 (Tasks 1-7 shipped).
+Completed 2026-11-30 (work-pg-analyser#28): live scrape returned 334
+families. Five entries were promoted (checkpoint request/timed, WAL pending,
+num_backends and max_connections); six remain declared for optional PSI,
+synthetic `up` and CloudWatch. The anonymised full capture replaced the old
+truncated fixture, and `bun run check:alerts` plus `bun test` pass.
 
 This is the live-infrastructure step. It needs a PAT and a serving project, so it cannot
 run in CI and did not run in the dry run. Do it once, then the pack's metric names rest on
@@ -1772,7 +1775,7 @@ a scrape rather than on the allowlist.
 - Modify: `src/alerts.ts` (delete confirmed `CORPUS_GAPS` entries)
 - Modify: `test/fixtures/metrics-sample.txt` (optional recapture)
 
-- [ ] **Step 1: Pull the scrape**
+- [x] **Step 1: Pull the scrape**
 
 Run, with `SUPABASE_ACCESS_TOKEN` set and `<ref>` a project in `ACTIVE_HEALTHY`:
 
@@ -1799,7 +1802,7 @@ Record the family count (AGENTS.md's figure is ~321) and the six results. The tw
 `aws_ec2_*` families are CloudWatch and will be absent - that is expected, and their
 `CORPUS_GAPS` entries say so; leave them.
 
-- [ ] **Step 2: Act on the answer**
+- [x] **Step 2: Act on the answer**
 
 For each family reported PRESENT, delete its `CORPUS_GAPS` entry in `src/alerts.ts`.
 For any reported absent that is NOT `node_pressure_*` or `aws_ec2_*`, the rule that uses
@@ -1807,7 +1810,7 @@ it cannot fire: either the family was renamed (fix the panel in `prometheus.ts`,
 fixes the report too) or the collector is off (move the heuristic to `EXCLUSIONS` with
 clause `no-metric`, or give the spec a `requires` so it lands in the optional group).
 
-- [ ] **Step 3: Optionally recapture the corpus**
+- [x] **Step 3: Optionally recapture the corpus**
 
 If you recapture `test/fixtures/metrics-sample.txt` from `/tmp/scrape.txt`, replace the
 real project ref with `examplerefaaaaaaaaaa` everywhere first - both the
@@ -1822,7 +1825,7 @@ Expected: `check:alerts` now warns "CORPUS_GAPS entr(y/ies) are now present in t
 corpus - promote them by deleting the entry" for whatever the fuller capture covers.
 Delete those entries and rerun until it reports in sync.
 
-- [ ] **Step 4: Re-run the sensors**
+- [x] **Step 4: Re-run the sensors**
 
 Run: `bun test && bun run check:alerts`
 Expected: green, with a higher "confirmed by the corpus capture" count.

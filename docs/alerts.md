@@ -163,12 +163,13 @@ It has two layers:
 - **Catalogue coverage** (the drift that actually happens): every heuristic
   classified.
 - **Metric confirmation**: each family a rule references is looked up in
-  `test/fixtures/metrics-sample.txt`, a captured real scrape. That file is
-  TRUNCATED (cut mid-line at 39820 bytes), so it can confirm a family exists and
-  can never prove one absent. Anything it does not confirm must carry a
-  `CORPUS_GAPS` entry in `src/alerts.ts` saying why; an undeclared miss is a typo
-  or an invented name. An entry the corpus DOES contain is stale and gets
-  warned, so recapturing the corpus promotes entries instead of letting them rot.
+  `test/fixtures/metrics-sample.txt`, a full anonymised scrape from 2026-11-30
+  (334 families). Anything missing from it must carry a `CORPUS_GAPS` entry in
+  `src/alerts.ts` when another collector can supply the family (PSI, CloudWatch
+  or Prometheus's synthetic `up`); an undeclared miss is a typo, an invented
+  name or a missing declaration. An entry the corpus DOES contain is stale and
+  gets warned, so recapturing the corpus promotes entries instead of letting
+  them rot.
 
 Deliberately not checked: whether the emitted `alerts.yml` matches
 `buildAlertRules()`. Both come from the same source, so that comparison is
@@ -176,14 +177,15 @@ circular and would pass forever.
 
 ### Confirming the unconfirmed families against a live scrape
 
-Eight families are declared in `CORPUS_GAPS`. To promote them, scrape a live
-project and grep - the endpoint takes the `service_role` key as a basic-auth
-password:
+Six families remain declared in `CORPUS_GAPS` after the 2026-11-30 live
+scrape promoted five. To check them again, scrape a live project and grep -
+the endpoint takes a secret API key as a basic-auth password (use `reveal=true`
+when fetching it via the Management API):
 
 ```bash
 SR=$(curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-  "https://api.supabase.com/v1/projects/<ref>/api-keys" \
-  | jq -r '.[] | select(.name=="service_role") | .api_key')
+  "https://api.supabase.com/v1/projects/<ref>/api-keys?reveal=true" \
+  | jq -r '.[] | select(.name=="monitoring_metrics") | .api_key')
 
 curl -su "service_role:$SR" \
   "https://<ref>.supabase.co/customer/v1/privileged/metrics" \

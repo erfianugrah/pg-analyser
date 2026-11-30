@@ -8,13 +8,12 @@
  * nobody classified is the drift that actually happens: the pack silently stops
  * covering the catalogue it claims to be derived from.
  *
- * CROSS-CHECK - metric-name confirmation against the captured corpus in
- * test/fixtures/metrics-sample.txt. That file is a TRUNCATED real scrape
- * (39820 bytes, cut mid-line), so it can confirm a family exists and can never
- * prove one absent. Names it confirms are green; the rest must carry a
- * CORPUS_GAPS entry in src/alerts.ts saying why they are unconfirmed. A
- * CORPUS_GAPS entry the corpus now contains is stale and gets warned, so
- * recapturing the corpus promotes entries instead of rotting them.
+ * CROSS-CHECK - metric-name confirmation against the full anonymised corpus
+ * in test/fixtures/metrics-sample.txt (334 families, 2026-11-30). Names it
+ * confirms are green; the rest must carry a CORPUS_GAPS entry in src/alerts.ts
+ * when another collector can supply them. A CORPUS_GAPS entry the corpus now
+ * contains is stale and gets warned, so recapturing promotes entries instead
+ * of rotting them.
  *
  *   bun run scripts/check-alerts-drift.ts        # warn on drift, exit 0
  *   PG_ANALYSER_ALERTS_STRICT=1 bun run ...           # exit 1 on drift (gated job)

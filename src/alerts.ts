@@ -705,13 +705,12 @@ export function renderAlertsYaml(rules: AlertRule[], groupName = "pg-analyser"):
 
 /**
  * Metric families a rule references that the committed corpus capture does not
- * confirm. `test/fixtures/metrics-sample.txt` is a TRUNCATED real scrape (cut
- * mid-line at 39820 bytes), so it can prove a family EXISTS and can never prove
- * one absent - an undeclared miss is a typo or an invented name, a declared one
- * is a known blind spot. check-alerts-drift.ts warns on both an undeclared miss
- * and a stale entry, so recapturing the corpus promotes entries rather than
- * letting them rot. Confirm against a live scrape (see docs/alerts.md) and
- * delete the entry.
+ * confirm. `test/fixtures/metrics-sample.txt` is a full anonymised scrape from
+ * 2026-11-30 (334 families). A family missing there needs a CORPUS_GAPS entry
+ * when another collector can supply it (PSI, CloudWatch or Prometheus's `up`).
+ * check-alerts-drift.ts warns on both an undeclared miss and a stale entry, so
+ * recapturing the corpus promotes entries rather than letting them rot.
+ * Confirm against a live scrape (see docs/alerts.md) and delete the entry.
  */
 export const CORPUS_GAPS: Record<string, string> = {
   node_pressure_cpu_waiting_seconds_total:
@@ -720,17 +719,7 @@ export const CORPUS_GAPS: Record<string, string> = {
     "the pressure-stall collector is not enabled on the Supabase metrics endpoint (docs/grafana-prometheus.md); the panel and rule exist for a Prometheus that also scrapes a node_exporter with PSI on",
   node_pressure_io_waiting_seconds_total:
     "the pressure-stall collector is not enabled on the Supabase metrics endpoint (docs/grafana-prometheus.md); the panel and rule exist for a Prometheus that also scrapes a node_exporter with PSI on",
-  pg_stat_bgwriter_checkpoints_req_total:
-    "postgres_exporter bgwriter collector; past the truncation point of the committed corpus capture",
-  pg_stat_bgwriter_checkpoints_timed_total:
-    "postgres_exporter bgwriter collector; past the truncation point of the committed corpus capture",
-  pg_ls_archive_statusdir_wal_pending_count:
-    "postgres_exporter archive-statusdir collector; past the truncation point of the committed corpus capture",
   up: "synthesised by Prometheus per scrape target on every scrape; the endpoint itself never serves it",
-  pg_stat_database_num_backends:
-    "past the truncation point of the committed corpus capture; verified live 2026-08-18 across three projects",
-  max_connections_connection_count:
-    "not in the committed corpus capture (predates it); verified live 2026-08-18 across three projects - the endpoint's export of the configured max_connections",
   aws_ec2_ebsiobalance_percent_minimum:
     "CloudWatch, not the Supabase metrics endpoint - present only when the Prometheus also scrapes cloudwatch_exporter, so this rule is inert otherwise",
   aws_ec2_ebsbyte_balance_percent_minimum:

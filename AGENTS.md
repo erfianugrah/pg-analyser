@@ -349,7 +349,8 @@ src/
                  the FULL scrape; curate() is test-only, and the HTML shows
                  only endpoint availability + captured-family count)
   collect.ts     orchestrate all planes -> validated Analysis (per-source errors
-                 captured); captures the COMPLETE metrics corpus (all ~321
+                 captured); captures the COMPLETE metrics corpus (334 in the
+                 2026-11-30 live capture
                  families, no curation) - the corpus is the product. Short-
                  circuits DB-dependent planes for a non-serving project: a PAT-
                  mode project whose status != ACTIVE_HEALTHY (paused/INACTIVE/
@@ -1085,7 +1086,8 @@ PG17 project):
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
 - Metrics endpoint is essentially node_exporter + postgres_exporter + pgbouncer
-  + supavisor + gotrue + realtime + postgREST + db_sql, ~321 families / ~850
+  + supavisor + gotrue + realtime + postgREST + db_sql, 334 families in the
+  2026-11-30 live capture / ~850
   samples on a real project. `collect` captures ALL of it (no curation) into
   analysis.json + the SQLite store - the complete corpus is the product. The
   deterministic report shows only endpoint availability + family count, not a
