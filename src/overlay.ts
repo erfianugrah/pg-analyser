@@ -58,6 +58,24 @@ export interface Overlay {
 export const EMPTY_OVERLAY: Overlay = { hide: new Set(), notes: {} };
 
 /**
+ * `--overlay <file>` names ONE file, and loadOverlay lets it win over the
+ * ref-keyed lookup, so in a multi-project run it would write one project's
+ * hide list and notes into every other project's report. Refuse that up front;
+ * a sweep uses the per-ref convention instead.
+ */
+export function assertOverlaySingleProject(
+  overlayFile: string | undefined,
+  scope: { all: boolean; refCount: number; targetCount: number; profileCount: number },
+): void {
+  if (!overlayFile) return;
+  if (scope.all || scope.refCount > 1 || scope.targetCount > 1 || scope.profileCount > 0)
+    throw new Error(
+      "--overlay <file> applies to exactly one project, but this run covers several; " +
+        "drop --overlay and use per-project files (./pg-analyser.overlays/<ref>.json or ~/.pg-analyser/overlays/<ref>.json)",
+    );
+}
+
+/**
  * Resolve a project's overlay by precedence:
  *   opts.file (--overlay) > PG_ANALYSER_OVERLAY > ./pg-analyser.overlays/<ref>.json >
  *   ~/.pg-analyser/overlays/<ref>.json > empty.

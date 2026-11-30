@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { curate, parsePrometheus } from "../src/metrics.ts";
+import { parsePrometheus } from "../src/metrics.ts";
 
 const SAMPLE = `# HELP node_load1 1m load average.
 # TYPE node_load1 gauge
@@ -42,64 +42,6 @@ describe("parsePrometheus", () => {
   });
 });
 
-describe("curate", () => {
-  test("keeps only allowlisted families", () => {
-    const c = curate(parsePrometheus(SAMPLE));
-    const names = new Set(c.map((x) => x.name));
-    expect(names.has("node_load1")).toBe(true);
-    expect(names.has("pg_stat_database_num_backends")).toBe(true);
-    expect(names.has("bare_metric_no_labels")).toBe(false); // long tail dropped
-  });
-
-  // Counter families are kept for the SQLite trend path (rate-able across >=2
-  // snapshots). A single scrape value is meaningless, but curate must not drop
-  // them or CPU%/IOPS/throughput trends become uncomputable.
-  test("keeps rate-able counter families", () => {
-    const counters = `node_cpu_seconds_total{cpu="0",mode="idle"} 7.2e+06
-node_disk_reads_completed_total{device="nvme0n1"} 3.8e+06
-node_disk_writes_completed_total{device="nvme0n1"} 1.2e+06
-node_disk_read_bytes_total{device="nvme0n1"} 9.9e+09
-node_disk_written_bytes_total{device="nvme0n1"} 8.8e+09
-node_disk_io_time_seconds_total{device="nvme0n1"} 12345
-node_network_receive_bytes_total{device="ens5"} 4.8e+09
-node_network_transmit_bytes_total{device="ens5"} 3.2e+09`;
-    const names = new Set(curate(parsePrometheus(counters)).map((x) => x.name));
-    for (const n of [
-      "node_cpu_seconds_total",
-      "node_disk_reads_completed_total",
-      "node_disk_writes_completed_total",
-      "node_disk_read_bytes_total",
-      "node_disk_written_bytes_total",
-      "node_disk_io_time_seconds_total",
-      "node_network_receive_bytes_total",
-      "node_network_transmit_bytes_total",
-    ]) {
-      expect(names.has(n)).toBe(true);
-    }
-  });
-
-  // Guard against allowlist rot: these are the CURRENT (2026-07) exporter names
-  // after Supabase renames. If Supabase renames again, this fails loudly rather
-  // than silently dropping the metric (as pgbouncer_pools_cl_* did before).
-  test("keeps current renamed families (anti-rot guard)", () => {
-    const current = `pgbouncer_pools_client_waiting_connections{a="b"} 3
-pg_stat_database_xact_commit_total{a="b"} 100
-pg_stat_database_deadlocks_total{a="b"} 0
-pg_database_size_bytes{a="b"} 12345
-realtime_postgres_changes_total_subscriptions{a="b"} 2`;
-    const names = new Set(curate(parsePrometheus(current)).map((x) => x.name));
-    for (const n of [
-      "pgbouncer_pools_client_waiting_connections",
-      "pg_stat_database_xact_commit_total",
-      "pg_stat_database_deadlocks_total",
-      "pg_database_size_bytes",
-      "realtime_postgres_changes_total_subscriptions",
-    ]) {
-      expect(names.has(n)).toBe(true);
-    }
-  });
-});
-
 describe("real fixture", () => {
   test("parses a captured 40KB metrics sample without throwing", async () => {
     const text = await Bun.file(`${import.meta.dir}/fixtures/metrics-sample.txt`).text();
@@ -107,5 +49,18 @@ describe("real fixture", () => {
     expect(s.length).toBeGreaterThan(50);
     // every sample has a finite value + a name
     expect(s.every((x) => Number.isFinite(x.value) && x.name.length > 0)).toBe(true);
+  });
+});
+
+describe("fixture anonymisation", () => {
+  // A recapture must not reintroduce per-project infrastructure identifiers.
+  test("metrics-sample.txt carries no AWS instance ids, private DNS names or real UUIDs", async () => {
+    const text = await Bun.file(`${import.meta.dir}/fixtures/metrics-sample.txt`).text();
+    expect(text).not.toMatch(/\bi-(?!0{16}a\b)[0-9a-f]{17}\b/);
+    expect(text).not.toMatch(/\bip-\d+-\d+-\d+-\d+\.(?!example\.internal)/);
+    expect(text).not.toMatch(/\bvol(?!0{16}[12]\b)[0-9a-f]{17}\b/);
+    expect(text).not.toMatch(/compute\.internal|amazonaws\.com|arn:aws/);
+    const uuids = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [];
+    for (const u of uuids) expect(u).toBe("00000000-0000-0000-0000-000000000000");
   });
 });

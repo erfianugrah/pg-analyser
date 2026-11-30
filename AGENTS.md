@@ -354,8 +354,8 @@ src/
                  public indexes hit the LIMIT 30 and hid 7 unused public indexes
                  the advisor did flag. rlsUnindexed deliberately does NOT exclude
                  `storage` (bucket-access RLS policies are user-authored).
-  metrics.ts     Prometheus text parser + legacy allowlist (collect captures
-                 the FULL scrape; curate() is test-only, and the HTML shows
+  metrics.ts     Prometheus text parser (collect captures
+                 the FULL scrape, nothing curated; the HTML shows
                  only endpoint availability + parsed sample count)
   collect.ts     orchestrate all planes -> validated Analysis (per-source errors
                  captured); captures the COMPLETE metrics corpus (334 TYPE lines
@@ -1092,16 +1092,21 @@ PG17 project):
   hosted 400 is still recorded as a harmless collection note.
 - Generic Postgres Splinter roles: the vendored lints pass text role
   names to `has_*_privilege`, which raises when `anon`/`authenticated` does not
-  exist. `splinterSqlForPostgres()` prepends pg_temp helpers that return false
-  only for absent roles; it creates no target roles and leaves splinter.sql
+  exist. `collectSplinterLints` first probes `to_regrole('anon'/'authenticated')`
+  (read-only SELECT); only when one is absent (or the probe fails) it runs
+  `splinterSqlForPostgres()`, which prepends pg_temp helpers that return false
+  only for absent roles. With both roles present the vendored SQL runs unchanged,
+  so no pg_temp DDL is needed (read replicas, read-only transactions, no TEMP
+  privilege). It creates no target roles and leaves splinter.sql
   byte-identical for drift checks. Verified on a throwaway PG19 cluster
   (`acceptance/live-splinter.ts`, wired into `bun run test:live`) and on the
   self-hosted memledger DB: 15 performance + 25 security advisors instead of
   the previous `role "anon" does not exist` collection failure (2026-11-30).
 - no-PAT PITR remediation: `pitr_absent` only fires when the
-  Management backups plane is absent, so its remediation is generic self-hosted
-  WAL archiving (archive_mode/archive_command/off-site WAL + restore drill),
-  not a Supabase plan add-on. Regression test covers the wording and the
+  Management backups plane is absent. In no-PAT mode (`meta.managementApi === false`)
+  the remediation is generic self-hosted WAL archiving (archive_mode/archive_command/
+  off-site WAL + restore drill); in a PAT run whose backups plane failed (a hosted
+  project) it points at the PITR add-on, since archive_mode is not settable there. Regression test covers the wording and the
   PostgreSQL continuous-archiving doc link (6af5676).
 - Alert metric confirmation: the 2026-11-30 live
   scrape returned 334 TYPE lines (298 unique families). Five CORPUS_GAPS entries were promoted; six

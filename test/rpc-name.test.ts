@@ -35,10 +35,6 @@ describe("card11: top-statement rows carry the RPC function name", () => {
     expect(PGRST_RPC.match(RPC_FN)?.[1]).toBe('"public"."get_orders_summary"');
   });
 
-  test("nested RPC arguments still anchor on ) pgrst_call", () => {
-    expect(PGRST_RPC.match(RPC_FN)?.[1]).toBe('"public"."get_orders_summary"');
-  });
-
   test("pg_catalog.count is not mistaken for the RPC", () => {
     const onlyCount = "SELECT pg_catalog.count(_postgrest_t) FROM pgrst_source _postgrest_t";
     expect(onlyCount.match(RPC_FN)).toBeNull();

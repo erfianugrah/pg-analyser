@@ -1564,9 +1564,10 @@ describe("deriveFindings", () => {
     expect(f.some((t) => t.includes("No continuous WAL archiving detected"))).toBe(true);
   });
 
-  test("finding: pitr_absent remediation targets generic self-hosted Postgres", () => {
+  test("finding: pitr_absent remediation targets generic self-hosted Postgres (no-PAT)", () => {
     const a = base();
     a.backups = null;
+    a.meta.managementApi = false;
     a.sql.walArchiving = [{ archive_mode: "off", archived_count: 0 }];
     const f = deriveFindings(a).find((x) => x.title.includes("No continuous WAL archiving"));
     expect(f?.remediation).toContain("archive_command");
@@ -1574,6 +1575,18 @@ describe("deriveFindings", () => {
     expect(f?.remediation).not.toContain("Pro+");
     expect(f?.remediation).not.toContain("Dashboard");
     expect(f?.docUrl).toContain("continuous-archiving");
+  });
+
+  test("finding: pitr_absent on a hosted project (PAT, backups plane failed) points at the PITR add-on, not archive_command", () => {
+    const a = base();
+    a.backups = null; // managementApi undefined = PAT mode; the plane returned null
+    a.sql.walArchiving = [{ archive_mode: "off", archived_count: 0 }];
+    const f = deriveFindings(a).find((x) => x.title.includes("No continuous WAL archiving"));
+    expect(f).toBeDefined();
+    expect(f?.remediation).toContain("PITR add-on");
+    expect(f?.remediation).not.toContain("archive_command");
+    expect(f?.remediation).not.toContain("archive_mode");
+    expect(f?.howToVerify ?? "").not.toContain("archive_mode=on");
   });
 
   test("finding: pitr_absent suppressed when the backups plane is present (PAT)", () => {

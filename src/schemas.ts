@@ -184,6 +184,14 @@ export const SslEnforcement = z.object({
 });
 export type SslEnforcement = z.infer<typeof SslEnforcement>;
 
+// GET /v1/projects/{ref}/api-keys?reveal=true. With reveal=true this body
+// carries live secret keys: parse failures must never echo it (see
+// parseApiKeys). api_key may be null/absent for some key types; those entries
+// are dropped by the caller.
+export const ProjectApiKeys = z.array(
+  z.object({ name: z.string(), api_key: z.string().nullish() }),
+);
+
 export const Advisor = z.object({
   name: z.string(),
   title: z.string(),

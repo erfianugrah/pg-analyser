@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { apiKeysPath } from "./apikeys.ts";
+import { apiKeysPath, parseApiKeys } from "./apikeys.ts";
 import * as S from "./schemas.ts";
 import type { Transport } from "./transport.ts";
 
@@ -125,10 +125,7 @@ export class Management {
 
   /** Project API keys (anon / service_role / ...). */
   async apiKeys(ref: string): Promise<Array<{ name: string; api_key: string }>> {
-    return (await this.#json(apiKeysPath(ref))) as Array<{
-      name: string;
-      api_key: string;
-    }>;
+    return parseApiKeys(await this.#json(apiKeysPath(ref)));
   }
 
   /** Run a single read-only SQL statement as supabase_read_only_user. */

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { HIDEABLE_SECTIONS, loadOverlay, OverlayFile } from "../src/overlay.ts";
+import {
+  assertOverlaySingleProject,
+  HIDEABLE_SECTIONS,
+  loadOverlay,
+  OverlayFile,
+} from "../src/overlay.ts";
 
 // In-memory IO harness mirroring the loadBrand test style.
 function harness(files: Record<string, string>) {
@@ -126,5 +131,33 @@ describe("loadOverlay", () => {
   test("HIDEABLE_SECTIONS contains the query sections", () => {
     expect(HIDEABLE_SECTIONS).toContain("outliers");
     expect(HIDEABLE_SECTIONS).toContain("calls");
+  });
+});
+
+describe("assertOverlaySingleProject (--overlay <file> vs multi-project runs)", () => {
+  const one = { all: false, refCount: 1, targetCount: 0, profileCount: 0 };
+
+  test("no --overlay: any scope is fine", () => {
+    expect(() =>
+      assertOverlaySingleProject(undefined, { ...one, all: true, refCount: 5 }),
+    ).not.toThrow();
+  });
+
+  test("a single project accepts --overlay", () => {
+    expect(() => assertOverlaySingleProject("a.json", one)).not.toThrow();
+    expect(() =>
+      assertOverlaySingleProject("a.json", { ...one, refCount: 0, targetCount: 1 }),
+    ).not.toThrow();
+  });
+
+  test.each([
+    ["full --all", { ...one, all: true }],
+    ["several refs", { ...one, refCount: 2 }],
+    ["several db targets", { ...one, targetCount: 2 }],
+    ["a profile sweep", { ...one, profileCount: 1 }],
+  ])("%s with --overlay <file> is an error naming the per-ref convention", (_n, scope) => {
+    expect(() => assertOverlaySingleProject("a.json", scope)).toThrow(
+      /--overlay.*one project.*pg-analyser\.overlays/s,
+    );
   });
 });

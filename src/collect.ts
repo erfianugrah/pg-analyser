@@ -432,10 +432,10 @@ export async function collect(
 
   // Capture the FULL scrape - every family the endpoint serves, no curation.
   // The complete corpus is the product (node_exporter + postgres_exporter +
-  // pgbouncer + supavisor + gotrue + realtime + postgREST + ...); the report
-  // curates only at the display boundary (see report/render metricsTable), and
-  // the history store keeps everything so any metric is trendable / analyzable
-  // later. Nothing is dropped at collection.
+  // pgbouncer + supavisor + gotrue + realtime + postgREST + ...). The report
+  // shows only endpoint availability + the sample count, and the history store
+  // keeps everything so any metric is trendable / analyzable later. Nothing is
+  // dropped at collection.
   const samples = metricsText ? parsePrometheus(metricsText).map((s) => MetricSample.parse(s)) : [];
   // Auth + schema for an auth'd datasource (Grafana proxy / auth'd Prometheus or
   // Prometheus). Flag-provided (opts) wins; else the PG_ANALYSER_PROMETHEUS_*

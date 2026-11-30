@@ -23,6 +23,15 @@ import {
 export type Severity = "high" | "med" | "low";
 export type Category = "Performance" | "Security" | "Capacity";
 
+/** pitr_absent text for a hosted project, where archive_mode is platform-managed. */
+const HOSTED_PITR_ABSENT = {
+  remediation:
+    "On hosted Supabase, WAL archiving is managed by the platform and is not configurable from the database. Enable the PITR add-on for the project (Database > Backups > Point in Time) if point-in-time recovery is needed, and perform a restore drill. For non-production projects daily backups may be sufficient.",
+  howToVerify:
+    "Check the project's backups page (or GET /v1/projects/{ref}/database/backups) for pitr_enabled, then perform a restore drill to a chosen point in time.",
+  docUrl: "https://supabase.com/docs/guides/platform/backups",
+} as const;
+
 export interface Finding {
   severity: Severity;
   category: Category;
@@ -3731,6 +3740,12 @@ export function deriveFindings(a: Analysis): Finding[] {
         title: "No continuous WAL archiving detected (point-in-time recovery may be off)",
         anchor: "#walarchiving",
         ...meta("pitr_absent"),
+        // archive_mode / archive_command are only settable when the caller owns
+        // the server. managementApi !== false = a PAT run, i.e. a hosted Supabase
+        // project whose backups plane failed: point at the PITR add-on instead.
+        // (No-PAT keeps the generic text: it may be self-hosted, and the note
+        // names the hosted alternative.)
+        ...(a.meta.managementApi !== false ? HOSTED_PITR_ABSENT : {}),
       });
     }
   }

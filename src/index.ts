@@ -32,7 +32,7 @@ import { mergeTrends, parseTrendsFile } from "./importtrends.ts";
 import { bindProgress, envLevelExplicit, type Logger, makeLogger } from "./log.ts";
 import { Management } from "./management.ts";
 import { buildMessages, clientFromEnv, narrate } from "./narrate.ts";
-import { loadOverlay } from "./overlay.ts";
+import { assertOverlaySingleProject, loadOverlay } from "./overlay.ts";
 import {
   grafanaProfileProblems,
   type Profile,
@@ -1742,6 +1742,12 @@ async function main(): Promise<void> {
         break;
       }
       case "full": {
+        assertOverlaySingleProject(flags.overlay, {
+          all: Boolean(flags.all),
+          refCount: flags.refs.length,
+          targetCount: targets.length,
+          profileCount: activeProfiles.length,
+        });
         if (flags.all) {
           const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
           // Maximal coverage: PAT enumerates + serves API planes/metrics, and any

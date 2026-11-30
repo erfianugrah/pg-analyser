@@ -63,8 +63,9 @@ are touched.
    on a non-superuser connstring the error is caught and downgraded to a
    warning (run proceeds unreset).
 7. **Warmup and measured window**: warmup runs first with the same clients,
-   threads, protocol, scale and rate. `--reset-stats` and the first GUC
-   capture run after warmup, before the first measured run.
+   threads, protocol, scale and rate. The first GUC
+   capture and then `--reset-stats` run after warmup, before the first measured
+   run (capture first, so the capture query is outside the measured window).
 
 ## Measurement
 
@@ -84,8 +85,9 @@ are touched.
   the stored maps from two runs, so the config delta sits next to the perf
   delta.
 - `--reset-stats`: `SELECT pg_stat_statements_reset()` after warmup and before
-  the first measured run, so warmup and GUC capture do not enter the measured
-  statement window.
+  the first measured run and after the first GUC capture, so warmup and that
+  capture do not enter the measured statement window. (The second capture runs
+  after the last measured run, so it is outside the window too.)
 
 ## Store schema (history.db, new table)
 

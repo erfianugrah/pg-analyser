@@ -50,6 +50,29 @@ export function splinterSqlForPostgres(): string {
   return ROLE_PRIVILEGE_GUARDS + guarded;
 }
 
+/**
+ * Roles the vendored lints pass by name to has_*_privilege (anon, authenticated;
+ * service_role is never passed). `to_regrole` never raises and the query is a
+ * plain read-only SELECT, so it works on a read-only transaction, a hot standby
+ * and a database where TEMP was revoked - unlike the helper DDL below.
+ */
+const ROLE_PROBE_SQL = `select to_regrole('anon') is not null as anon,
+  to_regrole('authenticated') is not null as authenticated`;
+
+/**
+ * True when the helper functions are needed: a guarded role is absent, or the
+ * probe failed / returned nothing (unknown -> keep the guarded behaviour).
+ */
+async function splinterNeedsRoleGuards(runner: SqlRunner): Promise<boolean> {
+  try {
+    const row = (await runner.run(ROLE_PROBE_SQL))[0];
+    if (!row) return true;
+    return !(row.anon === true && row.authenticated === true);
+  } catch {
+    return true;
+  }
+}
+
 /** Validate all splinter lint rows against the Advisor schema. */
 export function parseSplinterLints(rows: unknown[]): Advisor[] {
   return z.array(Advisor).parse(rows);
@@ -77,7 +100,10 @@ export function parseSplinterSecurityLints(rows: unknown[]): Advisor[] {
  */
 export async function collectSplinterLints(runner: SqlRunner): Promise<Advisor[]> {
   if (!runner.runMulti) return [];
-  const sets = await runner.runMulti(splinterSqlForPostgres());
+  // Helpers are pg_temp DDL: only pay that (and its failure modes) when a
+  // guarded role is actually absent. Otherwise run the vendored SQL unchanged.
+  const sql = (await splinterNeedsRoleGuards(runner)) ? splinterSqlForPostgres() : SPLINTER_SQL;
+  const sets = await runner.runMulti(sql);
   let lints: SqlRow[] = [];
   for (const s of sets) if (s.length > lints.length) lints = s;
   return parseSplinterLints(lints);

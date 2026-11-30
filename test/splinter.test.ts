@@ -89,6 +89,16 @@ describe("splinterSqlForPostgres", () => {
     expect(prepared).not.toContain("pg_catalog.has_table_privilege('anon'");
     expect(SPLINTER_SQL).not.toContain("pg_temp.splinter_");
   });
+
+  test("no unguarded has_*_privilege call remains outside SQL comments when helpers are used", () => {
+    const prepared = splinterSqlForPostgres();
+    // Strip the helper preamble (its bodies legitimately call pg_catalog.has_*)
+    // and every `-- ...` line comment, then no direct call may be left.
+    const body = prepared.slice(prepared.indexOf(SPLINTER_SQL.slice(0, 200)));
+    const code = body.replace(/--[^\n]*/g, "");
+    expect(code).not.toMatch(/(?<!splinter_)\bhas_\w+_privilege\(/);
+    expect(code).not.toMatch(/pg_catalog\.has_(table|column|function)_privilege\(/);
+  });
 });
 
 describe("collectSplinterLints", () => {
@@ -109,5 +119,46 @@ describe("collectSplinterLints", () => {
 
   test("returns [] on a PAT-tier runner (no multi-statement)", async () => {
     expect(await collectSplinterLints({ source: "read-only", run: async () => [] })).toEqual([]);
+  });
+});
+
+describe("collectSplinterLints role probe", () => {
+  const recording = (probe: unknown[] | Error) => {
+    const seen: string[] = [];
+    const runner: SqlRunner = {
+      source: "superuser",
+      run: async (q) => {
+        seen.push(q);
+        if (probe instanceof Error) throw probe;
+        return probe as never;
+      },
+      runMulti: async (q) => {
+        seen.push(q);
+        return [[perfLint("unused_index")]] as never;
+      },
+    };
+    return { runner, seen };
+  };
+
+  test("all Supabase roles present: the vendored SQL runs unchanged (no pg_temp DDL)", async () => {
+    const { runner, seen } = recording([{ anon: true, authenticated: true }]);
+    await collectSplinterLints(runner);
+    const multi = seen[seen.length - 1] as string;
+    expect(multi).toBe(SPLINTER_SQL);
+    expect(multi).not.toContain("pg_temp.");
+  });
+
+  test("a role absent: helpers are prepended", async () => {
+    const { runner, seen } = recording([{ anon: false, authenticated: true }]);
+    await collectSplinterLints(runner);
+    expect(seen[seen.length - 1]).toBe(splinterSqlForPostgres());
+  });
+
+  test("probe fails or returns nothing: keep the guarded behaviour", async () => {
+    for (const probe of [new Error("denied"), []] as const) {
+      const { runner, seen } = recording(probe as never);
+      await collectSplinterLints(runner);
+      expect(seen[seen.length - 1]).toBe(splinterSqlForPostgres());
+    }
   });
 });

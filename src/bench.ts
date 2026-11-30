@@ -348,7 +348,7 @@ export function scriptPath(arg: string): string {
 }
 
 /** pg_settings as a human-readable name -> setting map (current_setting form). */
-async function captureGucs(runner: DirectSqlRunner): Promise<GucMap | null> {
+async function captureGucs(runner: Pick<DirectSqlRunner, "run">): Promise<GucMap | null> {
   try {
     const rows = await runner.run("SELECT name, current_setting(name) AS setting FROM pg_settings");
     const map: GucMap = {};
@@ -367,7 +367,13 @@ async function captureGucs(runner: DirectSqlRunner): Promise<GucMap | null> {
  * measured runs with per-transaction logging -> aggregate + store. Returns the
  * stored run id + stats; rendering is renderBenchText's job.
  */
-export async function runBench(opts: BenchOptions, store: HistoryStore): Promise<BenchResult> {
+export async function runBench(
+  opts: BenchOptions,
+  store: HistoryStore,
+  // Injectable so tests can run the whole flow against a fake backend.
+  makeRunner: (dbUrl: string) => Pick<DirectSqlRunner, "run" | "close"> = (u) =>
+    new DirectSqlRunner(u),
+): Promise<BenchResult> {
   const bin = findPgbench();
   if (!bin)
     throw new Error(
@@ -408,7 +414,7 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
       throw new Error(`pgbench -i failed (exit ${r.code}): ${r.stderr.slice(0, 300)}`);
   }
 
-  const runner = new DirectSqlRunner(opts.dbUrl);
+  const runner = makeRunner(opts.dbUrl);
   try {
     let serverVersion = "unknown";
     try {
@@ -453,7 +459,9 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
       }
 
       // The measured window starts after warmup. Resetting earlier would
-      // count warmup and pg_settings reads in pg_stat_statements.
+      // count warmup in pg_stat_statements. The pg_settings capture runs
+      // BEFORE the reset so the capture query itself is outside the window.
+      gucBefore = await captureGucs(runner);
       if (opts.resetStats) {
         try {
           await runner.run("SELECT pg_stat_statements_reset() AS reset");
@@ -464,7 +472,6 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
           );
         }
       }
-      gucBefore = await captureGucs(runner);
 
       for (let i = 0; i < opts.runs; i++) {
         console.error(`> run ${i + 1}/${opts.runs}: ${opts.timeS}s (measured, logged)`);
@@ -502,7 +509,7 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
         let logText = "";
         const glob = new Bun.Glob(`${prefix.split("/").pop()}*`);
         for await (const f of glob.scan({ cwd: dir, absolute: true })) {
-          logText += `${await Bun.file(scriptPath(f)).text()}\n`;
+          logText += `${await Bun.file(f).text()}\n`;
         }
         if (!logText.trim())
           throw new Error(`no pgbench log files matched ${prefix}* - cannot compute percentiles`);

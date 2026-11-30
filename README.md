@@ -709,6 +709,8 @@ bun run src/index.ts report ./reports/myproject
 
 - Hideable ids are the allowlist in `src/overlay.ts` (`HIDEABLE_SECTIONS`), not
   every `drill()` id; other ids warn and are ignored. Notes are appended as Markdown.
+- `--overlay <file>` names one file, so it is refused with `full --all`, several
+  `--ref`s, several databases or a `--profile` sweep; use the per-ref files there.
 - Precedence: `--overlay` > `PG_ANALYSER_OVERLAY` > `./pg-analyser.overlays/<ref>.json` >
   `./sbperf.overlays/<ref>.json` > `~/.pg-analyser/overlays/<ref>.json` >
   `~/.sbperf/overlays/<ref>.json` > none.
@@ -729,7 +731,7 @@ A **multi-project sweep** (`full --profile` / `full --all` / multiple
 `--db-url` / multiple `--ref`) quiets routine per-plane INFO by default so the
 live progress bar stays readable - each project leaves one summary line (`ok -
 N findings (3.1s, 19 trend pts, 2 notes)`) and only WARN/ERROR interrupt it.
-A single bare `--db-url` keeps the normal per-plane INFO stream. Set Set
+A single bare `--db-url` keeps the normal per-plane INFO stream. Set
 `PG_ANALYSER_LOG_LEVEL=info` (or `debug`) to restore the full per-plane stream during
 a sweep.
 

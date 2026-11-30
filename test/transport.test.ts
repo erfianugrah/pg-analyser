@@ -254,3 +254,23 @@ describe("httpTimeoutMs (PG_ANALYSER_HTTP_TIMEOUT_MS)", () => {
     }
   });
 });
+
+describe("api-keys response validation", () => {
+  test("a non-array 200 body gives a clear error, not 'keys.find is not a function'", async () => {
+    mockFetch((url) =>
+      url.includes("/api-keys")
+        ? jsonResponse({ message: "sb_secret_DO_NOT_LEAK" })
+        : textResponse(""),
+    );
+    const t = makeTransport({ accessToken: "sbp_x", tokenSource: "env" });
+    let msg = "";
+    try {
+      await t.metrics("myref");
+    } catch (e) {
+      msg = e instanceof Error ? e.message : String(e);
+    }
+    expect(msg).toContain("api-keys");
+    expect(msg).not.toContain("is not a function");
+    expect(msg).not.toContain("sb_secret_DO_NOT_LEAK");
+  });
+});

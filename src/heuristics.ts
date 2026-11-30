@@ -1694,7 +1694,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
     whyItMatters:
       "Without continuous WAL archiving, recovery is limited to the daily physical/logical backup - you could lose up to a day of writes. Shipping WAL to independent storage allows recovery to a later point in time. NOTE: archive_mode is inferred from SQL and isn't a guaranteed 1:1 with a managed PITR add-on; on an idle project WAL backups may be skipped even with managed PITR on, so verify before acting.",
     remediation:
-      "Set archive_mode=on and configure archive_command or a WAL archiver to copy WAL off-site. Keep the base backup and WAL on independent storage, and test restoring to a point in time. For non-production projects daily backups may be sufficient.",
+      "Set archive_mode=on and configure archive_command or a WAL archiver to copy WAL off-site. Keep the base backup and WAL on independent storage, and test restoring to a point in time. For non-production projects daily backups may be sufficient. On a hosted Supabase project archive_mode is platform-managed; use the PITR add-on instead.",
     docUrl: "https://www.postgresql.org/docs/current/continuous-archiving.html",
     reviewed: R,
   },
