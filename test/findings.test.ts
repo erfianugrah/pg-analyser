@@ -1564,6 +1564,18 @@ describe("deriveFindings", () => {
     expect(f.some((t) => t.includes("No continuous WAL archiving detected"))).toBe(true);
   });
 
+  test("finding: pitr_absent remediation targets generic self-hosted Postgres", () => {
+    const a = base();
+    a.backups = null;
+    a.sql.walArchiving = [{ archive_mode: "off", archived_count: 0 }];
+    const f = deriveFindings(a).find((x) => x.title.includes("No continuous WAL archiving"));
+    expect(f?.remediation).toContain("archive_command");
+    expect(f?.remediation).toContain("off-site");
+    expect(f?.remediation).not.toContain("Pro+");
+    expect(f?.remediation).not.toContain("Dashboard");
+    expect(f?.docUrl).toContain("continuous-archiving");
+  });
+
   test("finding: pitr_absent suppressed when the backups plane is present (PAT)", () => {
     const a = base();
     a.backups = { pitr_enabled: false };

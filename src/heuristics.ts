@@ -1695,12 +1695,12 @@ export const HEURISTICS: Record<string, Heuristic> = {
     id: "pitr_absent",
     plane: "Backups",
     howToVerify:
-      "Check the PITR add-on in the Dashboard (Database > Backups > Point in Time), or confirm archive_mode + a recent pg_stat_archiver.last_archived_time on an active project.",
+      "Confirm archive_mode=on and that pg_stat_archiver.archived_count increases, verify the WAL objects reach off-site storage, and perform a restore drill to a chosen point in time.",
     whyItMatters:
-      "Without continuous WAL archiving, recovery is limited to the daily physical/logical backup - you could lose up to a day of writes. PITR archives WAL every ~2 minutes, cutting the worst-case data loss to minutes. NOTE: archive_mode is inferred from SQL and isn't a guaranteed 1:1 with the PITR add-on; on an idle project WAL backups are skipped even with PITR on, so verify before acting.",
+      "Without continuous WAL archiving, recovery is limited to the daily physical/logical backup - you could lose up to a day of writes. Shipping WAL to independent storage allows recovery to a later point in time. NOTE: archive_mode is inferred from SQL and isn't a guaranteed 1:1 with a managed PITR add-on; on an idle project WAL backups may be skipped even with managed PITR on, so verify before acting.",
     remediation:
-      "If minute-level recovery matters, enable the PITR add-on (Pro+ plan, requires at least a Small compute add-on). For non-production projects daily backups are usually sufficient.",
-    docUrl: "https://supabase.com/docs/guides/platform/backups",
+      "Set archive_mode=on and configure archive_command or a WAL archiver to copy WAL off-site. Keep the base backup and WAL on independent storage, and test restoring to a point in time. For non-production projects daily backups may be sufficient.",
+    docUrl: "https://www.postgresql.org/docs/current/continuous-archiving.html",
     reviewed: R,
   },
   ssl_not_enforced: {
