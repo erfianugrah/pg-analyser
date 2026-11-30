@@ -28,9 +28,11 @@ describe("CLI help", () => {
 });
 
 describe("bench rate flag", () => {
-  test("-R is accepted like --rate", () => {
+  test("-R is accepted like --rate and shown in help", () => {
     expect(parseFlags(["bench", "-R", "250"]).rate).toBe(250);
     expect(parseFlags(["bench", "--rate", "250"]).rate).toBe(250);
+    const { stdout } = run(["--help"]);
+    expect(stdout).toContain("-R, --rate <n>");
   });
 });
 

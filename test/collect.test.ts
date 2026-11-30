@@ -86,6 +86,33 @@ describe("collect", () => {
     expect(backupsUnused).toBeDefined();
   });
 
+  test("paused projects skip per-function analytics calls", async () => {
+    let statsCalls = 0;
+    const routes = fullRoutes({
+      "/v1/projects/ref": () => jsonResponse({ ...project, status: "INACTIVE" }),
+      "/v1/projects/ref/functions": () => jsonResponse([{ id: "fn1", slug: "hello" }]),
+      "/v1/projects/ref/analytics/endpoints/functions.combined-stats": () => {
+        statsCalls++;
+        return jsonResponse({ result: [] });
+      },
+    });
+    const t = fakeTransport({ onMgmt: routes, onMetrics: okMetrics });
+    const a = await collect("ref", t, "0.0.0-test", { syncCheck: false });
+    expect(statsCalls).toBe(0);
+    expect(a.functionStats).toEqual([]);
+
+    const activeRoutes = fullRoutes({
+      "/v1/projects/ref/functions": () => jsonResponse([{ id: "fn1", slug: "hello" }]),
+      "/v1/projects/ref/analytics/endpoints/functions.combined-stats": () => {
+        statsCalls++;
+        return jsonResponse({ result: [] });
+      },
+    });
+    const active = fakeTransport({ onMgmt: activeRoutes, onMetrics: okMetrics });
+    await collect("ref", active, "0.0.0-test", { syncCheck: false });
+    expect(statsCalls).toBe(1);
+  });
+
   test("an INACTIVE project short-circuits DB-dependent planes with one note", async () => {
     const inactive = { ...project, status: "INACTIVE" };
     const t = fakeTransport({

@@ -154,7 +154,7 @@ export async function collect(
   if (!dbServing) {
     errors.push({
       source: "database",
-      message: `project status is ${project?.status} (not ACTIVE_HEALTHY): the database and metrics endpoint are not serving, so SQL diagnostics and the metrics scrape were skipped. Platform metadata (config, backups, advisors) was still collected.`,
+      message: `project status is ${project?.status} (not ACTIVE_HEALTHY): the database and metrics endpoint are not serving, so SQL diagnostics, the metrics scrape and per-function analytics were skipped. Platform metadata (config, backups, advisors) was still collected.`,
     });
     clog.warn("database not serving - skipping SQL + metrics planes", {
       status: project?.status,
@@ -504,9 +504,10 @@ export async function collect(
     : [];
 
   // Per-function invocation stats depend on the functions list (need each id),
-  // so they run after the parallel batch. Best-effort per function.
+  // so they run after the parallel batch. Best-effort per function. They are
+  // also live-service calls, so a paused project skips them with the others.
   const functionStats: Analysis["functionStats"] = [];
-  for (const fn of functions) {
+  for (const fn of dbServing ? functions : []) {
     if (!m || !fn.id) continue;
     const id = fn.id;
     const resp = await safe(

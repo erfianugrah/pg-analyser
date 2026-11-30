@@ -175,7 +175,7 @@ Flags:
   --warmup <s>         bench: unmeasured warmup run (default 10)
   --runs <n>           bench: measured repetitions (default 3; median + spread reported)
   --protocol <mode>    bench: simple|extended|prepared (default extended)
-  --rate <n>           bench: target TPS instead of max speed (pgbench -R)
+  -R, --rate <n>       bench: target TPS instead of max speed (pgbench -R)
   --reset-stats        bench: pg_stat_statements_reset() before measuring (superuser)
   --name <label>       bench: free-text label stored with the run
   --json               bench: machine-readable stdout

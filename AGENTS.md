@@ -373,8 +373,9 @@ src/
                  platform-metadata planes (disk/pgConfig/pooler/backups/
                  authConfig/network-restrictions/functions/advisors/apiCounts)
                  still run - they work on a paused project. functionStats is
-                 currently ungated and fans out per deployed function on a paused
-                 project (carded fix). No-PAT superuser mode
+                 also gated on dbServing, so a paused project makes no
+                 per-function analytics calls and records the single database
+                 note. No-PAT superuser mode
                  keeps dbServing true (the --db-url points at a live DB). Also
                  fetches diskAutoscale (grow-only policy) + resolves the org
                  `instances.disk_modifications` entitlement (organizations() ->
