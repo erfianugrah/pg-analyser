@@ -1,8 +1,8 @@
 # Transport timeout + quoted pgss schema - implementation plan
 
 **Status (2026-10-13; reviewed 2026-11-30T18:01Z): SHIPPED (commits: see git log).** Covers
-two board cards (pgss schema, p1; fetchRetry, p2). Dry-run verified against f62fd70 (see "Dry-run status" at
-the end); executed on 8d35ef1 with the same sensor counts (1011 -> 1013 ->
+two board cards (pgss schema, p1; fetchRetry, p2). Dry-run verified against 80a045f (see "Dry-run status" at
+the end); executed on ea0e837 with the same sensor counts (1011 -> 1013 ->
 1016 -> 1021 pass, 0 fail). Tasks 2 and 3 ship as one commit (they rewrite
 the same `fetchRetry` block and test file).
 
@@ -33,7 +33,7 @@ scratchpad, and hand the user the one-liner instead.
 
 **Sensors (run from the repo root; always `--no-env-file` - `.env` holds a
 live DB URL):** `bun run typecheck`, `bun run lint`, `bun --no-env-file test`.
-Baseline at f62fd70: typecheck exit 0, lint exit 0 (134 files), tests
+Baseline at 80a045f: typecheck exit 0, lint exit 0 (134 files), tests
 1011 pass / 0 fail across 55 files.
 
 ---
@@ -264,7 +264,7 @@ git add src/sql.ts test/sql.test.ts test/collect.test.ts
 git commit -m "fix(sql): quote the resolved pg_stat_statements schema as an identifier"
 ```
 
-Executed 2026-10-13 on 8d35ef1: red = 125 pass / 3 fail (the 3 new tests,
+Executed 2026-10-13 on ea0e837: red = 125 pass / 3 fail (the 3 new tests,
 each `toContain` receiving unquoted `public.` / `Stats.`); green = 128 pass /
 0 fail; typecheck exit 0, lint exit 0 (134 files), full suite 1013 pass /
 0 fail. Deviation: the git gate denies agent commits, so the commit is a
@@ -756,8 +756,8 @@ and tick the checkboxes.
 
 - [x] **Step 2: Move the cards**
 
-> Done 2026-10-13 after the push: both cards moved to review (on 335ece0 and
-> on 711dc46 + 9280c65). Agents stop at In Review; only the user moves a card
+> Done 2026-10-13 after the push: both cards moved to review (on d7275a7 and
+> on 00fe151 + d2901c3). Agents stop at In Review; only the user moves a card
 > to Done.
 
 - [x] **Step 3: Commit**
@@ -794,7 +794,7 @@ the scratchpad commit script, which commits this file last.
 
 ## Dry-run status
 
-Dry-run 2026-10-13 on a scratch copy of f62fd70 (rsync without `.git` /
+Dry-run 2026-10-13 on a scratch copy of 80a045f (rsync without `.git` /
 `node_modules`, `node_modules` symlinked back; Bun 1.3.14). Every code block
 was extracted from this file and applied by script (no retyping), Tasks 1-4
 in order, sensors after each task:

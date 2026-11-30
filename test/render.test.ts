@@ -1493,7 +1493,7 @@ describe("body order follows NAV_GROUPS", () => {
 
   test("no detail lost: section ids, table rows, findings and charts match the pre-regroup render", () => {
     // Golden counts recorded from the renderer before the body was regrouped
-    // (commit 5bcd1ab) for this exact fixture. Reordering and restyling must
+    // (commit c32cb68) for this exact fixture. Reordering and restyling must
     // not change any of them.
     const html = render(kitchenSink(), {});
     const b = body(html);
@@ -1504,7 +1504,7 @@ describe("body order follows NAV_GROUPS", () => {
     expect((b.match(/more rows<\/p>/g) ?? []).length).toBe(KITCHEN_SINK_COUNTS.moreRows);
   });
 });
-// Recorded at 5bcd1ab (before the body regroup) by rendering kitchenSink().
+// Recorded at c32cb68 (before the body regroup) by rendering kitchenSink().
 const KITCHEN_SINK_IDS = [
   "adv-perf",
   "adv-sec",

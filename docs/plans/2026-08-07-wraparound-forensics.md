@@ -2,7 +2,7 @@
 
 **Status (stocktake 2026-11-30T18:01Z): SHIPPED.** Holder planes, absolute-headroom
 severity, projection, freeze-log parsing and the report section landed in
-8aa8cc8, 4e52673, ceb9b4b; the `acceptance/a1`-`a9` contract passes. The
+afd22fe, 1bf505b, c1a1d9e; the `acceptance/a1`-`a9` contract passes. The
 checkboxes below were never ticked as work landed; the code and the acceptance
 suite are the record.
 

@@ -776,7 +776,7 @@ Grafana trends spanning three compute resizes; each shape re-run on
   top-query card's percentage is over that app set, so its title now says
   "of app query time", not "of total database time". `RPC_FN_SQL` is exported
   and anchored through `) pgrst_call`, including nested arguments; tests use
-  the shipped constant rather than a second unanchored regex (b0ccc4b).
+  the shipped constant rather than a second unanchored regex (0d0a9d8).
 - **A trigger function cannot be called over RPC.** PG17: `select f()` on a
   `returns trigger` function raises "trigger functions can only be called as
   triggers" (in FROM: "unsupported return type trigger"), yet anon holds
@@ -1107,7 +1107,7 @@ PG17 project):
   the remediation is generic self-hosted WAL archiving (archive_mode/archive_command/
   off-site WAL + restore drill); in a PAT run whose backups plane failed (a hosted
   project) it points at the PITR add-on, since archive_mode is not settable there. Regression test covers the wording and the
-  PostgreSQL continuous-archiving doc link (6af5676).
+  PostgreSQL continuous-archiving doc link (e5b4a05).
 - Alert metric confirmation: the 2026-11-30 live
   scrape returned 334 TYPE lines (298 unique families). Five CORPUS_GAPS entries were promoted; six
   remain for optional PSI, synthetic `up` and CloudWatch. The committed
@@ -1116,16 +1116,16 @@ PG17 project):
   collection, not the default masked value. Runtime management, transport and
   scrape-init share `apiKeysPath()` + `metricsSecretKey()` (monitoring_metrics
   preferred, service_role fallback); live DirectTransport.metrics returned 200
-  with 334 TYPE lines (298 unique families) (e9371b1).
+  with 334 TYPE lines (298 unique families) (1bcbd26).
 - Metrics secret on disk: analyze/full/snapshot cache it in memory only;
   scrape-init writes it into generated prometheus.yml. Root .gitignore covers
-  both /scraper/ and the default /scraper-live/ (d2fb0af), verified with
+  both /scraper/ and the default /scraper-live/ (d0c99c9), verified with
   `git check-ignore scraper-live/prometheus.yml`; the pre-existing local
   scraper/prometheus.yml is untracked.
 - Memory-pressure recent samples: major faults and swap-in at one timestamp
   are one hot event, so `hotRecent` counts distinct timestamps, matching the
   max-of-fractions grade. Regression: both signals breach at one instant ->
-  1 sample, not 2 (0f3acca).
+  1 sample, not 2 (7d5ae42).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
