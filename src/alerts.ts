@@ -127,12 +127,12 @@ export const ALERT_SPECS: AlertSpec[] = [
     heuristicId: "mem_pressure_paging",
     severity: "med",
     expr: {
-      kind: "mean",
+      kind: "sustained",
       panel: "Major page faults/s",
-      op: ">=",
       value: THRESHOLDS.majorFaultsPerSec,
+      frac: THRESHOLDS.pagingSustainedFrac,
     },
-    threshold: "THRESHOLDS.majorFaultsPerSec",
+    threshold: "THRESHOLDS.majorFaultsPerSec sustained >= THRESHOLDS.pagingSustainedFrac",
     summary: "Working set paging in from disk (major faults)",
   },
   {
@@ -140,12 +140,12 @@ export const ALERT_SPECS: AlertSpec[] = [
     heuristicId: "mem_pressure_paging",
     severity: "med",
     expr: {
-      kind: "mean",
+      kind: "sustained",
       panel: "Swap-in pages/s",
-      op: ">=",
       value: THRESHOLDS.swapInPagesPerSec,
+      frac: THRESHOLDS.pagingSustainedFrac,
     },
-    threshold: "THRESHOLDS.swapInPagesPerSec",
+    threshold: "THRESHOLDS.swapInPagesPerSec sustained >= THRESHOLDS.pagingSustainedFrac",
     summary: "Working set paging in from swap",
   },
   {
@@ -255,14 +255,14 @@ export const ALERT_SPECS: AlertSpec[] = [
   {
     name: "SupabaseConnectionCeiling",
     heuristicId: "connections_ceiling",
-    severity: "med",
+    severity: "high",
     expr: {
       kind: "threshold",
       panel: "Connection ceiling (%)",
       op: ">=",
-      value: THRESHOLDS.connectionsCeilingFrac * 100,
+      value: THRESHOLDS.connCeilingFrac * 100,
     },
-    threshold: "THRESHOLDS.connectionsCeilingFrac",
+    threshold: "THRESHOLDS.connCeilingFrac",
     summary: "Backends approaching max_connections - refusals start at the ceiling",
   },
 ];
@@ -706,7 +706,7 @@ export function renderAlertsYaml(rules: AlertRule[], groupName = "pg-analyser"):
 /**
  * Metric families a rule references that the committed corpus capture does not
  * confirm. `test/fixtures/metrics-sample.txt` is a full anonymised scrape from
- * 2026-11-30 (334 families). A family missing there needs a CORPUS_GAPS entry
+ * 2026-11-30 (334 TYPE lines / 298 unique families). A family missing there needs a CORPUS_GAPS entry
  * when another collector can supply it (PSI, CloudWatch or Prometheus's `up`).
  * check-alerts-drift.ts warns on both an undeclared miss and a stale entry, so
  * recapturing the corpus promotes entries rather than letting them rot.

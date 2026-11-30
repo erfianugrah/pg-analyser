@@ -37,7 +37,7 @@ Run options:
 | `--reset-stats` | off | `pg_stat_statements_reset()` before measuring (superuser only) |
 | `--name <label>` | - | free-text label stored with the run |
 | `--json` | off | machine-readable stdout |
-| `--yes` | off | skip interactive confirmations (--init) |
+| `--yes` | off | bypass the busy-client abort and the `--init` confirmation (no interactive prompts) |
 
 `--db-url` resolution reuses the existing sweep-target chain (flag / env /
 pg-analyser.databases.json / profile). bench is inherently no-PAT: pgbench speaks
@@ -46,9 +46,9 @@ are touched.
 
 ## Guardrails (preflight, in order)
 
-1. **Binary**: pgbench found via `PG_ANALYSER_PGBENCH` env, then PATH
-   (`findPgbench()`, same discovery shape as `findChrome()` in report/pdf.ts).
-   Version parsed from `pgbench --version` and stored with the run.
+1. **Binary**: pgbench found via `PG_ANALYSER_PGBENCH` env, then PATH.
+   The env value is used verbatim, unlike findChrome's existence check. The
+   version is read later with `pgbench --version` and stored with the run.
 2. **Client saturation**: `os.cpus()` + `os.loadavg()`. Abort (unless `--yes`)
    when load1 > 0.5 x cores before the run: a busy client benchmarks itself.
    During the run, sample loadavg every 2s; mark the run `tainted` when load1
@@ -57,11 +57,14 @@ are touched.
    clamped to `--clients` (pgbench rejects threads > clients anyway).
 4. **Duration floor**: `--time < 30` warns that warmup dominates; `--runs 1`
    warns that a single run cannot detect instability.
-5. **Init confirmation**: `--init` prints "drops and recreates pgbench_* in
-   the target database" and requires `--yes`.
+5. **Init confirmation**: `--init` logs the pgbench_* drop warning and
+   requires `--yes`; there is no interactive prompt.
 6. **Reset-stats tier check**: `--reset-stats` runs through DirectSqlRunner;
    on a non-superuser connstring the error is caught and downgraded to a
    warning (run proceeds unreset).
+7. **Warmup and measured window**: warmup runs first with the same clients,
+   threads, protocol, scale and rate. `--reset-stats` and the first GUC
+   capture run after warmup, before the first measured run.
 
 ## Measurement
 
@@ -69,17 +72,20 @@ are touched.
   dir, parsed afterwards for exact percentiles - no reliance on pgbench's
   mean/stddev-only summary. Log format (space-separated):
   `client_id transaction_no time_us script_no time_epoch time_us [retries]`
-- Per run: tps, lat_mean, lat_stddev, p50, p95, p99, max, failed_tx.
-- Across `--runs N`: median of each stat + tps spread. Spread
-  (max-min)/median > 15% marks the run set `unstable` - repeat before
-  trusting it.
-- **GUC capture**: before the first measured run and after the last, pull
-  `pg_settings` (name, setting, unit, pending_restart) via DirectSqlRunner.
-  Stored as JSON with the run; `--compare` diffs the two runs' GUC maps so the
-  config delta sits next to the perf delta ("what changed" is never memory).
-- `--reset-stats`: `SELECT pg_stat_statements_reset()` before the first
-  measured run, so a follow-up `pg-analyser snapshot` + `diff` brackets exactly the
-  benchmark window.
+- Per run, `runs_json` stores `tps`, `tx`, `failedTx`, `skippedTx`,
+  `latMeanUs`, `latStddevUs`, `p50Us`, `p95Us`, `p99Us` and `maxUs`.
+- Across `--runs N`: medians for tps, p50, p95 and p99, tps spread, and a sum
+  of failed transactions. Spread (max-min)/median > 15% marks the run set
+  `unstable` - repeat before trusting it.
+- **GUC capture**: before the first measured run and after the last, run
+  `SELECT name, current_setting(name) AS setting FROM pg_settings` via
+  DirectSqlRunner. The run stores `gucAfter ?? gucBefore`, a flat name ->
+  setting JSON map (no `unit` or `pending_restart` columns). `--compare` diffs
+  the stored maps from two runs, so the config delta sits next to the perf
+  delta.
+- `--reset-stats`: `SELECT pg_stat_statements_reset()` after warmup and before
+  the first measured run, so warmup and GUC capture do not enter the measured
+  statement window.
 
 ## Store schema (history.db, new table)
 
@@ -89,8 +95,8 @@ CREATE TABLE IF NOT EXISTS bench_runs (
   ref            TEXT NOT NULL,
   ts             INTEGER NOT NULL,          -- unix seconds
   name           TEXT,                      -- --name label
-  script_hash    TEXT NOT NULL,             -- sha256 of script text, or 'builtin:<name>'
-  script_text    TEXT,                      -- custom script source (null for builtins)
+  script_hash    TEXT NOT NULL,             -- first 12 hex chars of sha256(script identity), or 'builtin:<name>'
+  script_text    TEXT,                      -- custom source prefixed by '-- file: <arg>' headers (null for builtins)
   scale          INTEGER NOT NULL,
   clients        INTEGER NOT NULL,
   threads        INTEGER NOT NULL,
@@ -122,16 +128,16 @@ Connstrings are never stored - `ref` is derived via the existing
 
 ## Output
 
-Text mode: preflight lines on stderr (logger conventions), result table on
-stdout - one row per measured run plus a median row, ending with the stability
-verdict and the store id:
+Text mode: preflight lines go to stderr via console.error (not the shared
+logger), and the result table goes to stdout - one row per measured run plus
+a median row, ending with the stability verdict and the store id:
 
 ```
-run 1: tps 812.3  p50 4.1ms  p95 12.9ms  p99 31.2ms  failed 0
-run 2: tps 805.1  p50 4.2ms  p95 13.1ms  p99 30.8ms  failed 0
-run 3: tps 818.9  p50 4.0ms  p95 12.7ms  p99 29.9ms  failed 0
-median: tps 812.3  p95 12.9ms  p99 30.8ms  (spread 1.7% - stable)
-stored as run #7 (ref xyz, script sha256:1a2b3c, 3 runs)
+run 1: tps 812.3  p50 4.1ms  p95 12.9ms  p99 31.2ms  max <X>ms  failed 0
+run 2: tps 805.1  p50 4.2ms  p95 13.1ms  p99 30.8ms  max <X>ms  failed 0
+run 3: tps 818.9  p50 4.0ms  p95 12.7ms  p99 29.9ms  max <X>ms  failed 0
+median: tps 812.3  p50 4.1ms  p95 12.9ms  p99 30.8ms  (spread 1.7% - stable)
+stored as run #7 (ref xyz, script <12-hex-hash>, 3 runs)
 ```
 
 `--compare A B`: side-by-side stat deltas (%) + the GUC diff between the two
@@ -157,11 +163,12 @@ moved Y%".
 - `src/store.ts` - bench_runs table + 3 methods
 - `src/index.ts` - `bench` case + parseFlags additions
 - `test/bench.test.ts` - parser/percentile/spread/guc-diff units (fixture
-  pgbench logs), store round-trip (:memory:), preflight logic with injected
-  system info
+  pgbench logs), script-path weights, store round-trip (:memory:). There is no
+  injected system-info preflight suite; live preflight checks use node:os
 - `docs/pgbench.md` - cross-link to the command once shipped
 - README/AGENTS.md - command table entries
 
 Live pgbench runs are NOT in CI (same stance as Chromium for PDF): unit
-tests cover parsing/math/guardrails against fixtures; live verification is
-manual against a throwaway Postgres.
+tests cover parsing/math/store behavior against fixtures; live verification
+is manual against a throwaway Postgres. The 2026-11-30 weighted-script smoke
+run verified warmup -> reset -> measured -> stored on PG19.

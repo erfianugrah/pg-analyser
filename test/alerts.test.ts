@@ -106,9 +106,20 @@ describe("rules carry the catalogue, not a copy of it", () => {
     expect(down?.requires).toBeUndefined();
     const ceil = rules.find((r) => r.alert === "SupabaseConnectionCeiling");
     expect(ceil?.expr).toContain("max_connections_connection_count");
-    expect(ceil?.expr).toContain(`>= ${THRESHOLDS.connectionsCeilingFrac * 100}`);
+    expect(ceil?.expr).toContain(`>= ${THRESHOLDS.connCeilingFrac * 100}`);
+    expect(ceil?.labels.severity).toBe("high");
     expect(ceil?.for).toBe(ALERT_HOLD);
     expect(ceil?.requires).toBeUndefined();
+  });
+
+  test("paging alerts use sustained hot-sample fractions, not a window mean", () => {
+    const rules = buildAlertRules();
+    for (const name of ["SupabaseMajorPageFaults", "SupabaseSwapIn"]) {
+      const expr = rules.find((r) => r.alert === name)?.expr ?? "";
+      expect(expr).toContain("count_over_time");
+      expect(expr).toContain(`>= ${THRESHOLDS.pagingSustainedFrac}`);
+      expect(expr).not.toContain("avg_over_time");
+    }
   });
 
   test("the CPU and disk thresholds trace to THRESHOLDS", () => {

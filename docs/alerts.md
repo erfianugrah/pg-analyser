@@ -37,8 +37,10 @@ Two files land in the output dir:
 
 A hand-written rule file drifts from the report the day someone tunes a
 threshold. Here every expression is a `buildPanels()` trend-panel query and
-every number is a `THRESHOLDS` constant, so a rule and the report card behind it
-cannot disagree - change `THRESHOLDS.cpuSustainedHighPct` and both move.
+every catalogue threshold comes from `THRESHOLDS`, so a rule and the report
+card behind it cannot disagree - change `THRESHOLDS.cpuSustainedHighPct` and
+both move. Alert-only edge cases such as OOM's literal nonzero rate are
+spelled out in the rule table.
 
 The annotations are lifted from the same `Heuristic` the report renders:
 `description` is `whyItMatters`, `remediation` is `remediation`, `verify` is
@@ -49,18 +51,20 @@ same fix text as the report card.
 
 ## What is alerted on
 
-Eight rules over families the Supabase metrics endpoint serves:
+Ten rules over families the Supabase metrics endpoint serves:
 
 | Alert | Heuristic | Threshold | Shape |
 | --- | --- | --- | --- |
 | `SupabaseCpuSaturated` | `cpu_saturated` | `cpuSustainedHighPct` / `cpuSustainedFrac` | fraction of window samples past the line |
 | `SupabaseMemorySaturated` | `mem_saturated` | `memSustainedHighPct` / `memSustainedFrac` | fraction of window samples past the line |
 | `SupabaseDiskFull` | `disk_full` | `diskFullFrac` | gauge now, held for `for:` |
-| `SupabaseMajorPageFaults` | `mem_pressure_paging` | `majorFaultsPerSec` | mean over the window |
-| `SupabaseSwapIn` | `mem_pressure_paging` | `swapInPagesPerSec` | mean over the window |
+| `SupabaseMajorPageFaults` | `mem_pressure_paging` | `majorFaultsPerSec`, `pagingSustainedFrac` | fraction of window samples past the line |
+| `SupabaseSwapIn` | `mem_pressure_paging` | `swapInPagesPerSec`, `pagingSustainedFrac` | fraction of window samples past the line |
 | `SupabaseOomKill` | `oom_kill` | any nonzero rate | mean over the window |
 | `SupabaseCheckpointPressure` | `checkpoint_pressure` | `checkpointReqFrac` | requested / (requested + timed), window-smoothed |
 | `SupabaseWalArchivalBacklog` | `wal_archival_backlog` | `walPendingMax` | mean over the window |
+| `SupabaseScrapeDown` | `scrape_down` | `scrapeUpExpected` | `up` now, held for `for:` |
+| `SupabaseConnectionCeiling` | `connections_ceiling` | `connCeilingFrac` | backends / max_connections now, held for `for:` |
 
 Five more in a separate `-optional` group, because their families are NOT on the
 Supabase endpoint - they need a scrape source you add yourself, and they stay
@@ -80,8 +84,9 @@ This mirrors how the report treats the same two panel families - see
 `findings.ts` decides "sustained" with `sustainedFrac()`, which counts the
 FRACTION of samples past the threshold, not consecutive time. `for:` requires an
 unbroken run, so it answers a different question. Those rules carry the count
-ratio in the expression and no `for:`. Only the point-in-time gauge comparisons
-(`SupabaseDiskFull`, the two EBS rules) use `for:`, to survive one bad scrape.
+ratio in the expression and no `for:`. The five point-in-time threshold
+comparisons (`SupabaseDiskFull`, the two EBS rules, `SupabaseScrapeDown` and
+`SupabaseConnectionCeiling`) use `for:` to survive one bad scrape.
 
 ### Ratio rules smooth each leg before dividing
 
@@ -126,7 +131,7 @@ list is a deliverable.
 | `semantics` | metric and panel exist, but the threshold means something a range window cannot reproduce | `deadlocks` - `deadlockMin` counts cumulatively since the last stats reset |
 | `not-an-alert` | expressible, but it is a report recommendation | `cpu_oversized` - a downsize saving, never a page |
 
-Three exclusions are worth reading directly, because they look alertable:
+Two exclusions are worth reading directly, because they look alertable:
 
 - **`cache_hit_low`** - the catalogue pairs `cacheHitPct` with
   `cacheHitMinBlocks`, a cumulative-since-reset volume floor that stops an idle
@@ -136,14 +141,10 @@ Three exclusions are worth reading directly, because they look alertable:
   times used %), which stay continuous across a disk resize. A `predict_linear` on
   the used-% panel has no size series to do that with, so an auto-expansion would
   be extrapolated as a cliff.
-- **`connections_ceiling`** - the denominator is `max_connections` from
-  `pg_settings`. `pg_stat_database_num_backends` has no counterpart on the
-  scrape, so the ratio cannot be formed without baking a per-project literal.
-
 The split is enforced, not documented: `unclassifiedHeuristics()` returns every
-heuristic that is neither alerted nor excluded, and both `bun test` and
-`bun run check:alerts` fail on a non-empty result. Add a heuristic and you must
-classify it.
+heuristic that is neither alerted nor excluded. `bun test` fails on a non-empty
+result; `bun run check:alerts` warns unless `PG_ANALYSER_ALERTS_STRICT=1` is
+set. Add a heuristic and you must classify it.
 
 ---
 
@@ -164,7 +165,7 @@ It has two layers:
   classified.
 - **Metric confirmation**: each family a rule references is looked up in
   `test/fixtures/metrics-sample.txt`, a full anonymised scrape from 2026-11-30
-  (334 families). Anything missing from it must carry a `CORPUS_GAPS` entry in
+  (334 TYPE lines / 298 unique families). Anything missing from it must carry a `CORPUS_GAPS` entry in
   `src/alerts.ts` when another collector can supply the family (PSI, CloudWatch
   or Prometheus's synthetic `up`); an undeclared miss is a typo, an invented
   name or a missing declaration. An entry the corpus DOES contain is stale and
@@ -185,15 +186,17 @@ when fetching it via the Management API):
 ```bash
 SR=$(curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
   "https://api.supabase.com/v1/projects/<ref>/api-keys?reveal=true" \
-  | jq -r '.[] | select(.name=="monitoring_metrics") | .api_key')
+  | jq -r '([.[] | select(.name=="monitoring_metrics"), .[] | select(.name=="service_role")] | .[0].api_key)')
 
 curl -su "service_role:$SR" \
   "https://<ref>.supabase.co/customer/v1/privileged/metrics" \
-  | grep -E '^# TYPE (node_pressure_|pg_stat_bgwriter_|pg_ls_archive_)'
+  | grep -E '^# TYPE (node_pressure_|pg_stat_bgwriter_|pg_ls_archive_|up |aws_ec2_)'
 ```
 
-Delete each `CORPUS_GAPS` entry the scrape confirms. To promote them
-permanently, recapture `test/fixtures/metrics-sample.txt` from the same output
+Delete each `CORPUS_GAPS` entry the scrape confirms. `up` is synthesised by
+Prometheus and the `aws_ec2_*` families come from CloudWatch, so those three
+are expected to remain absent here; do not treat that as a failed scrape. To
+promote confirmed entries permanently, recapture `test/fixtures/metrics-sample.txt` from the same output
 (strip the project ref - the committed fixture uses
 `examplerefaaaaaaaaaa`) and `check:alerts` will flag the stale entries for you.
 

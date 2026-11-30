@@ -54,11 +54,6 @@ export const THRESHOLDS = {
   roleConnFrac: 0.8,
   /** Disk used / total warning fraction. */
   diskFullFrac: 0.8,
-  /** Connection ceiling: backends summed across databases at/above this
-   * fraction of the configured max_connections. Past the ceiling new
-   * connections are refused outright (53300), so the warning must fire well
-   * before 1.0. */
-  connectionsCeilingFrac: 0.8,
   /** Expected value of the per-target `up` gauge for a healthy scrape; the
    * scrape-down alert fires below it. */
   scrapeUpExpected: 1,
