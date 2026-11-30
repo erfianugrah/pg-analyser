@@ -1800,6 +1800,23 @@ describe("trend findings graded on the recent window, not stale history", () => 
     expect(f?.title).toContain(new Date(340 * SIX_H * 1000).toISOString().slice(0, 10));
   });
 
+  test("card18: major faults and swap-in at one timestamp count as one hot sample", () => {
+    const a = base();
+    const SIX_H = DAY / 4;
+    const mf = Array.from({ length: 360 }, (_, i) => ({ t: i * SIX_H, v: i < 240 ? 50 : 0 }));
+    const si = Array.from({ length: 360 }, (_, i) => ({ t: i * SIX_H, v: i < 240 ? 2048 : 0 }));
+    mf[340] = { t: 340 * SIX_H, v: 50 };
+    si[340] = { t: 340 * SIX_H, v: 2048 };
+    a.trends = [
+      { title: "Major page faults/s", unit: "", points: mf },
+      { title: "Swap-in pages/s", unit: "", points: si },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "mem_pressure_paging");
+    expect(f?.severity).toBe("low");
+    expect(f?.title).toContain("1 sample above threshold in the last 14d");
+    expect(f?.title).not.toContain("2 samples above threshold in the last 14d");
+  });
+
   test("paging that continues into the recent window keeps its grade", () => {
     const a = base();
     a.trends = [{ title: "Major page faults/s", unit: "", points: split(50, 50) }];

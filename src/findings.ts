@@ -2884,13 +2884,16 @@ export function deriveFindings(a: Analysis): Finding[] {
         ...siPts.filter((p) => p.v >= THRESHOLDS.swapInPagesPerSec),
       ];
       const lastHot = hotAll.reduce((t, p) => Math.max(t, p.t), 0);
-      // Count the recent-window hot samples: a sample above threshold inside
-      // the window can still sit under the episodic share, so the title must
-      // not say 'none' unless the count is zero.
-      const hotRecent = [
-        ...recent(mfPts).filter((p) => p.v >= THRESHOLDS.majorFaultsPerSec),
-        ...recent(siPts).filter((p) => p.v >= THRESHOLDS.swapInPagesPerSec),
-      ].length;
+      // Count distinct recent hot timestamps: major faults and swap-in at the
+      // same instant are one event, matching the max-of-fractions grading.
+      // A recent hot sample can still sit under the episodic share, so the
+      // title must not say 'none' unless the count is zero.
+      const hotRecent = new Set(
+        [
+          ...recent(mfPts).filter((p) => p.v >= THRESHOLDS.majorFaultsPerSec),
+          ...recent(siPts).filter((p) => p.v >= THRESHOLDS.swapInPagesPerSec),
+        ].map((p) => p.t),
+      ).size;
       const recentClause =
         hotRecent === 0
           ? `none in the last ${recentDays}d`
