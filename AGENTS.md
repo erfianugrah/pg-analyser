@@ -1108,6 +1108,10 @@ PG17 project):
   both /scraper/ and the default /scraper-live/ (d2fb0af), verified with
   `git check-ignore scraper-live/prometheus.yml`; the pre-existing local
   scraper/prometheus.yml is untracked.
+- Memory-pressure recent samples: major faults and swap-in at one timestamp
+  are one hot event, so `hotRecent` counts distinct timestamps, matching the
+  max-of-fractions grade. Regression: both signals breach at one instant ->
+  1 sample, not 2 (0f3acca).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
