@@ -67,9 +67,10 @@ every Management-API plane is skipped (returns its fallback, one summary
 collection note - NOT per-plane 401 spam), advisors come from the self-hosted
 splinter lints (`collectSplinterLints` fills BOTH performance and security), SQL
 from the injected `DirectSqlRunner`, trends from Grafana if `PG_ANALYSER_PROMETHEUS_*`
-is set. `meta.managementApi=false` drives a report banner + footer stating what
-was NOT collected (provisioning/backups/pooler/metrics/analytics). This is the
-no-PAT path (continued below).
+is set. `meta.managementApi=false` produces a `mode no-PAT` header chip and a
+footer stating what was NOT collected (provisioning/backups/pooler/metrics/
+analytics); there is no no-PAT top banner unless the DB is unreachable. This
+is the no-PAT path (continued below).
 
 **No-PAT SQL fill-ins** (the Management API only PROXIES Postgres for a subset
 of planes, so a superuser `--db-url` reaches that data directly):
@@ -79,8 +80,10 @@ of planes, so a superuser `--db-url` reaches that data directly):
   `/config/database/postgres` is a subset). analysis.json only - the report's
   "PG tuning params" section already renders `pgSettings`, so no separate UI.
   The `pgSettings` allowlist also feeds the static GUC-tuning findings
-  (`configTuningFindings`): work_mem blast radius, unbounded timeouts,
-  checkpoint_completion_target, track_io_timing off. maintenance_work_mem is
+  (`configTuningFindings`): work_mem blast radius, maintenance_work_mem,
+  checkpoint_completion_target and track_io_timing off. Unbounded
+  statement/idle-in-transaction timeouts are handled in deriveFindings(), not
+  configTuningFindings(). maintenance_work_mem is
   RAM-RELATIVE (Supabase tier-scales it, so a small value on a small instance
   is correct - only flagged when <3% of est RAM on a >=8GB box); lock_timeout=0
   is intentionally NOT flagged (a cluster-wide lock_timeout cancels legit waits).
@@ -225,7 +228,7 @@ src/
                  (stdout reserved for report/JSON); PG_ANALYSER_LOG_LEVEL +
                  PG_ANALYSER_LOG=json; .child() binds fields, .time() emits
                  durationMs. collect() logs per-plane timing + a summary and
-                 records meta.collectionMs (shown in the report footer).
+                 records meta.collectionMs (shown in the report header).
                  collect() takes opts.logger (defaults to the process `log`);
                  multi-project sweeps (doAllDbs/doAll) inject a warn-floor
                  logger via sweepLogger() so routine per-plane INFO doesn't
@@ -235,8 +238,8 @@ src/
                  line before each log line and repaints after, so WARN/ERROR
                  never smear the animation. A missing OPTIONAL relation/schema
                  (pg_cron/storage/auth on a DB that lacks it) is logged as a
-                 debug "plane absent", not a warn - the collection note is still
-                 recorded (folded into the sweep's per-project done() tail).
+                 debug "plane absent", not a warn, and records NO collection
+                 note for that expected absence.
   transport.ts   Transport interface + DirectTransport (auth + retry). fetchRetry
                  times out EACH attempt via AbortSignal.timeout:
                  PG_ANALYSER_HTTP_TIMEOUT_MS, default 120000, 0 disables (Bun's
@@ -341,8 +344,9 @@ src/
                  public indexes hit the LIMIT 30 and hid 7 unused public indexes
                  the advisor did flag. rlsUnindexed deliberately does NOT exclude
                  `storage` (bucket-access RLS policies are user-authored).
-  metrics.ts     Prometheus text parser + DISPLAY-only allowlist (collect
-                 captures the FULL scrape; curate() only picks the HTML slice)
+  metrics.ts     Prometheus text parser + legacy allowlist (collect captures
+                 the FULL scrape; curate() is test-only, and the HTML shows
+                 only endpoint availability + captured-family count)
   collect.ts     orchestrate all planes -> validated Analysis (per-source errors
                  captured); captures the COMPLETE metrics corpus (all ~321
                  families, no curation) - the corpus is the product. Short-
@@ -473,8 +477,10 @@ src/
                  ceiling from trends), freeze_blocked_no_holder (no explaining
                  xmin when age is blocked, corruption risk). Also configTuningFindings
                  (exported fn) for static GUC sanity: autovacuum_freeze_max_age
-                 (freeze readiness context) + work_mem/timeouts/maintenance_work_mem
-                 RAM-relative/checkpoint_completion/track_io_timing. gucBytes()
+                 (freeze readiness context) + work_mem/maintenance_work_mem
+                 RAM-relative/checkpoint_completion/track_io_timing. Unbounded
+                 statement/idle-in-transaction timeouts live in deriveFindings().
+                 gucBytes()
                  converts pg_settings value+unit to bytes for memory checks.
   trendstats.ts  trend-analysis primitives (slope/growth, sustained-fraction,
                  peak, linear projection) behind sufficient() gating; the shapes
@@ -485,9 +491,9 @@ src/
                  match how Postgres stores a wrapped policy back.
   report/render  Analysis -> self-contained HTML: a technical + business audit
                  pyramid (verdict + deterministic/LLM Executive summary ->
-                 Resource snapshot 30-day charts -> What's looking good ->
-                 Findings as What's happening/Why it matters/What to do (+SQL)/
-                 How to verify -> Evidence drill-down). fillTrendsFromStore joins
+                 Resource snapshot 30-day charts -> Healthy observations ->
+                 Findings as observation/Why it matters/Fix/Verify -> Evidence
+                 drill-down). fillTrendsFromStore joins
                  the history store on every render path (report/pdf/emitReport).
                  The Resource snapshot labels its provenance via meta.trendSource
                  (prometheus/store/import - set by collect for Grafana, by
@@ -497,7 +503,7 @@ src/
                  missing panel isn't misread as healthy.
                  render(a,{narrative}) embeds the narrative; renderNarrativePage
                  is the standalone narrative.html.
-  extensions/    pg-analyser.pi.ts - pi tool wrapper (analyze/full/report/pdf/summary
+  ../extensions/ pg-analyser.pi.ts - pi tool wrapper (analyze/full/report/pdf/summary
                  + narrate_prompt/narrate_import copy-paste round-trip, pi as LLM).
   report/markdown minimal, HTML-escaping Markdown->HTML for the narrate subset
                  (headings/lists/bold/code/fenced/links); NOT a general parser
@@ -506,14 +512,18 @@ src/
                  > default); partial-override merge, logoPath/faviconPath inlined.
                  render(a,{brand}) / renderSummary/Index/NarrativePage(...,brand)
                  apply the favicon, header logo, and --accent/--link colours.
-                 pg-analyser.brand.json is gitignored (keep the .example).
+                 pg-analyser.brand.json is gitignored (the tracked example is
+                 sbperf.brand.json.example).
   overlay.ts     ref-keyed review overlay (hide drill sections + append markdown
                  notes), loaded with loadBrand-style precedence (--overlay >
                  PG_ANALYSER_OVERLAY > ./pg-analyser.overlays/<ref>.json >
                  ~/.pg-analyser/overlays/<ref>.json > empty) and merged at render
                  time via the drill() choke-point. Presentation-only: never
                  touches analysis.json or the narrate input. Hideable ids are
-                 the drill() section ids. Overlays gitignored (keep .example).
+                 the HIDEABLE_SECTIONS allowlist, not every drill() id.
+                 Discovery also falls back through ./sbperf.overlays/<ref>.json
+                 and ~/.sbperf/overlays/<ref>.json. Overlays gitignored (keep
+                 .example).
   report/pdf     HTML -> PDF via headless Chromium --print-to-pdf (no Playwright
                  dep; system Chrome discovered on PATH or PG_ANALYSER_CHROME).
                  --generate-pdf-document-outline turns the group h1 / section h2
@@ -540,17 +550,18 @@ src/
                  autovacuum lag, per-table write profile, outdated extensions,
                  connections, roles, trends. Index/RLS/dead-tuple/write-profile
                  rows are scoped app-only (appRows / schema-prefix) - see the
-                 Conventions note on why the digest is app-scoped while the
-                 report shows all schemas.
+                 Conventions note on app scoping; the collected report
+                 evidence is also app-scoped for the main table/index queries.
   sync.ts        on-by-default soft-fail upstream sync check -> analysis.sync:
                  catalog vintage/age + vendored splinter.sql vs upstream hash;
-                 rendered in the report footer. --no-sync-check to skip.
+                 logged and persisted, deliberately not rendered in the report.
+                 --no-sync-check to skip.
   freezelog.ts   Pure server-log parser for Postgres freeze warnings (2026-08).
                  parseFreezeLog: reads pg_read_file output, extracts must-vacuum-within
                  intervals + oldest-xmin warnings + anti-wraparound vacuum events,
                  returns null if no evidence or on collection error. Bounded sampling
-                 of matching lines for evidence. No side effects; used in both PAT
-                 read-only (logs accessible via SQL) and superuser tiers.
+                 of matching lines for evidence. No side effects; superuser
+                 only (pg_ls_logdir/pg_read_file are denied to the PAT tier).
   restartlog.ts  Pure server-log restart classifier (2026-10-01) ->
                  analysis.sql.restartLog. Pairs each startup line with the stop
                  before it (30 min) and classifies: clean / clean_stop_unseen /
@@ -585,10 +596,10 @@ src/
                  pgbench runs are manual-verification only, like Chromium PDF
   trends.ts      pure computeTrends: gauges (1 pt/snapshot) + counter-derived
                  rates (CPU util %, IOPS, throughput) across >=2 snapshots, with
-                 read-time downsampling to ~300 pts/panel (Grafana-style). The
-                 query window is --trend-days (default 30; profile.trendDays wins)
-                 and AUTO-SCOPES to a project's real data span so a young project
-                 re-queries at its actual span instead of a mostly-empty 30d.
+                 read-time downsampling to ~300 pts/panel (Grafana-style). It
+                 loads all unpruned snapshots for the ref; --trend-days and
+                 auto-scoping re-queries belong to the Prometheus path, not this
+                 store path.
   prometheus.ts  optional trend panels pulled from a Prometheus/Grafana that
                  scrapes the metrics endpoint (--prometheus[-token|-cookie|
                  -matcher]); scoped to one project ref. Alternate trend source to
@@ -709,16 +720,15 @@ src/
   `multiple_permissive_policies`, `extension_in_public`,
   `auth_db_connections_absolute`) have NO pg-analyser finding, so nothing to dedup;
   `rls_col_unindexed` is pg-analyser-original (no advisor equivalent).
-- **The narrate digest is app-scoped; the report shows all schemas. This is
-  deliberate - don't "fix" the inconsistency.** buildNarrativeInput scopes
-  index/RLS/dead-tuple/write-profile evidence to application schemas; the report
-  evidence tables render every schema. Different contracts: the report is the
-  complete auditable record (a human reads `auth.sessions` bloat and knows it's
-  Supabase's to manage), whereas the digest is the input to a RECOMMENDATION
-  layer - feeding it managed-table internals invites the model to turn
-  platform-internal state into a fake action item ("vacuum your refresh_tokens
-  table") the user can't act on. If narrate ever becomes observability-
-  description rather than advice, revert the scoping (one-liner per field); until
+- **The narrate digest is app-scoped, and the main report evidence queries use
+  the same scope.** buildNarrativeInput scopes index/RLS/dead-tuple/write-profile
+  evidence to application schemas. The main table/index diagnostic SQL also
+  excludes managed schemas, so the report does not render every schema either.
+  The digest is the input to a RECOMMENDATION layer - feeding it managed-table
+  internals invites the model to turn platform-internal state into a fake
+  action item ("vacuum your refresh_tokens table") the user can't act on. If
+  narrate ever becomes observability-description rather than advice, revisit
+  its scoping (one-liner per field); until
   then app-only is the correct default.
 - Generated reports contain live query text - `reports/` is gitignored.
 - Scraper dirs contain a live credential in `prometheus.yml` - gitignored.
@@ -1024,7 +1034,7 @@ PG17 project):
   installs it there; a self-hosted container puts it wherever search_path
   pointed at CREATE EXTENSION time (`public` on the verified DB). Every pgss
   plane is schema-qualified, so collect probes `pg_extension.extnamespace` once
-  (QUERIES.pgssSchema) and rewrites the six pgss planes (withPgssSchema /
+  (QUERIES.pgssSchema) and rewrites the seven pgss planes (withPgssSchema /
   PGSS_KEYS). Without the probe the 42P01 folds into safe()'s expected-absence
   and ALL pgss planes silently return empty.
 - **`int2vector::smallint[]` keeps the ZERO-based lower bound** (`[0:1]={1,2}`),
@@ -1071,10 +1081,11 @@ PG17 project):
 - Metrics endpoint is essentially node_exporter + postgres_exporter + pgbouncer
   + supavisor + gotrue + realtime + postgREST + db_sql, ~321 families / ~850
   samples on a real project. `collect` captures ALL of it (no curation) into
-  analysis.json + the SQLite store - the complete corpus is the product, and
-  the deterministic report curates only for the HTML display slice. Design
-  intent (2026-07): collect the whole corpus now; analysis/report/PDF becomes an
-  LLM pass over the corpus later. Never gate storage behind the display allowlist.
+  analysis.json + the SQLite store - the complete corpus is the product. The
+  deterministic report shows only endpoint availability + family count, not a
+  curated metric slice. Design intent (2026-07): collect the whole corpus now;
+  analysis/report/PDF becomes an LLM pass over the corpus later. Never gate
+  storage behind a display allowlist.
 - Metrics endpoint is point-in-time (scrape target), not a TSDB, and takes NO
   time param; the analytics endpoints cap ~24h (verified 2026-07: interval=1day
   returns 24 hourly buckets). So NO single API call yields 30 days of anything -
@@ -1088,8 +1099,8 @@ PG17 project):
   The metrics
   allowlist keeps the counter families (node_cpu/disk/network *_total) so rates
   (CPU%, IOPS, throughput) are computable once >=2 snapshots exist - a single
-  scrape of a counter is meaningless, which is why the point-in-time report
-  curates gauges only but the trend path needs the counters.
+  scrape of a counter is meaningless. The store keeps those counter families;
+  the point-in-time report does not render a curated metrics table.
 - Per-function invocation stats: `GET /v1/projects/:ref/analytics/endpoints/
   functions.combined-stats?interval=<window>&function_id=<id>` returns
   per-time-bucket `{ request_count, success_count, client_err_count,
@@ -1112,8 +1123,8 @@ PG17 project):
   compared against the CLI's ACTUAL query source
   (github.com/supabase/cli `apps/cli-go/internal/inspect/*/*.sql`), not its help
   text. NOTE: the CLI's vacuum-stats has NO txid/relfrozenxid logic (it is
-  autovacuum-threshold analysis) - pg-analyser's txid check is original. Remaining
-  CLI-only gaps deliberately left: real bloat estimation, traffic-profile.
+  autovacuum-threshold analysis) - pg-analyser's txid check is original. Bloat
+  estimation and traffic-profile are implemented in src/sql.ts.
 - The endpoints pg-analyser depends on are asserted against the upstream OpenAPI spec
   by `scripts/check-api-drift.ts` in CI - this is how we stay in sync without a
   CLI dependency or manual tracking. Two layers: PRIMARY (pass/fail) checks the

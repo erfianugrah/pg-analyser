@@ -1,9 +1,10 @@
 # Prometheus alerting-rule pack - implementation plan
 
-**Status (stocktake 2026-10-01): SHIPPED.** `src/alerts.ts` + `docs/alerts.md`
-(first commits 0465679, 7295975; later 2afdfb6, 1c2a96d). `bun run check:alerts`
-and `acceptance/b1-alert-exprs` pass. The checkboxes below were never ticked as
-work landed; the code, its tests and docs/alerts.md are the record, not this list.
+**Status (stocktake 2026-11-30): Tasks 1-7 SHIPPED; Task 8 tracked on
+work-pg-analyser#28.** `src/alerts.ts` + `docs/alerts.md` (first commits
+0465679, 7295975; later 2afdfb6, 1c2a96d). `bun run check:alerts` and
+`acceptance/b1-alert-exprs` pass. The completed checkboxes were ticked in this
+pass; the code, its tests and docs/alerts.md are the record.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
 > (recommended) or superpowers:executing-plans to implement this plan task-by-task.
@@ -161,7 +162,7 @@ Every later task APPENDS to `src/alerts.ts` and to `test/alerts.test.ts`, and ea
 which names to add to the existing import lines. Nothing in this plan reorders what an
 earlier task wrote, so `bun run check` never has to move a declaration.
 
-- [ ] **Step 1: Read the two sources this module is derived from**
+- [x] **Step 1: Read the two sources this module is derived from**
 
 Run:
 ```bash
@@ -172,7 +173,7 @@ Expected: 23 panel titles, and the threshold record. Every panel title used belo
 appear in the first list verbatim, including the parentheses and the `%`. If a title has
 changed, fix the spec rather than the panel - the panel is what the report renders.
 
-- [ ] **Step 2: Write the failing test**
+- [x] **Step 2: Write the failing test**
 
 Create `test/alerts.test.ts`:
 
@@ -304,13 +305,13 @@ describe("buildAlertRules options", () => {
 });
 ```
 
-- [ ] **Step 3: Run the test to verify it fails**
+- [x] **Step 3: Run the test to verify it fails**
 
 Run: `bun test test/alerts.test.ts`
 Expected: FAIL with
 `error: Cannot find module '../src/alerts.ts' from '<repo>/test/alerts.test.ts'`.
 
-- [ ] **Step 4: Create `src/alerts.ts`**
+- [x] **Step 4: Create `src/alerts.ts`**
 
 ```ts
 import { HEURISTICS, THRESHOLDS } from "./heuristics.ts";
@@ -632,7 +633,7 @@ export function buildAlertRules(opts: AlertOptions = {}): AlertRule[] {
 The YAML quoter is NOT here: biome's `lint/correctness/noUnusedVariables` warns on an
 unused module-level function, so it lands in Task 3 with its only caller.
 
-- [ ] **Step 5: Run the tests, format, typecheck**
+- [x] **Step 5: Run the tests, format, typecheck**
 
 Run: `bun test test/alerts.test.ts && bun run check && bun run typecheck`
 Expected: 15 pass / 0 fail; biome reports no fixes needed on `src/alerts.ts`; `tsc` exit 0.
@@ -655,7 +656,7 @@ Realtime) are classified per id.
 - Modify: `src/alerts.ts`
 - Test: `test/alerts.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add `EXCLUSIONS`, `PLANE_EXCLUSIONS`, `renderExclusions` and `unclassifiedHeuristics` to
 the existing `../src/alerts.ts` import in `test/alerts.test.ts`, and prepend this describe
@@ -702,12 +703,12 @@ describe("catalogue coverage", () => {
 });
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `bun test test/alerts.test.ts`
 Expected: FAIL - `SyntaxError: Export named 'EXCLUSIONS' not found in module '<repo>/src/alerts.ts'`.
 
-- [ ] **Step 3: Add `type Plane` to the heuristics import**
+- [x] **Step 3: Add `type Plane` to the heuristics import**
 
 In `src/alerts.ts`, change the first line to:
 
@@ -718,7 +719,7 @@ import { HEURISTICS, type Plane, THRESHOLDS } from "./heuristics.ts";
 (That is biome's sort order; writing it any other way makes `bun run check` rewrite the
 line.)
 
-- [ ] **Step 4: Append the catalogue and the two accessors**
+- [x] **Step 4: Append the catalogue and the two accessors**
 
 Append to `src/alerts.ts`:
 
@@ -862,7 +863,7 @@ export function unclassifiedHeuristics(): string[] {
 }
 ```
 
-- [ ] **Step 5: Run the tests, format, typecheck**
+- [x] **Step 5: Run the tests, format, typecheck**
 
 Run: `bun test test/alerts.test.ts && bun run check && bun run typecheck`
 Expected: 20 pass / 0 fail; `tsc` exit 0.
@@ -891,7 +892,7 @@ break the file.
 - Modify: `src/alerts.ts`
 - Test: `test/alerts.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add `renderAlertsYaml` and `type AlertRule` to the `../src/alerts.ts` import in
 `test/alerts.test.ts`, add this type alias just below the imports:
@@ -978,12 +979,12 @@ describe("optional rules are quarantined", () => {
 });
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `bun test test/alerts.test.ts`
 Expected: FAIL - `SyntaxError: Export named 'renderAlertsYaml' not found in module '<repo>/src/alerts.ts'`.
 
-- [ ] **Step 3: Append the renderer**
+- [x] **Step 3: Append the renderer**
 
 Append to `src/alerts.ts`:
 
@@ -1029,7 +1030,7 @@ export function renderAlertsYaml(rules: AlertRule[], groupName = "pg-analyser"):
 }
 ```
 
-- [ ] **Step 4: Run the tests, format, typecheck**
+- [x] **Step 4: Run the tests, format, typecheck**
 
 Run: `bun test test/alerts.test.ts && bun run check && bun run typecheck`
 Expected: 26 pass / 0 fail; `tsc` exit 0.
@@ -1059,7 +1060,7 @@ of letting them rot.
 - Modify: `package.json`
 - Test: `test/alerts.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add `CORPUS_GAPS` to the `../src/alerts.ts` import in `test/alerts.test.ts` and append:
 
@@ -1093,12 +1094,12 @@ describe("corpus gaps", () => {
 });
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `bun test test/alerts.test.ts`
 Expected: FAIL - `SyntaxError: Export named 'CORPUS_GAPS' not found in module '<repo>/src/alerts.ts'`.
 
-- [ ] **Step 3: Append the declarations**
+- [x] **Step 3: Append the declarations**
 
 Append to `src/alerts.ts`:
 
@@ -1133,7 +1134,7 @@ export const CORPUS_GAPS: Record<string, string> = {
 };
 ```
 
-- [ ] **Step 4: Create `scripts/check-alerts-drift.ts`**
+- [x] **Step 4: Create `scripts/check-alerts-drift.ts`**
 
 ```ts
 #!/usr/bin/env bun
@@ -1238,7 +1239,7 @@ and `node_memory_MemTotal_bytes` as `vailable_bytes` and `otal_bytes`, then repo
 as undeclared metrics. Prometheus family names are case-sensitive and node_exporter uses
 mixed case.
 
-- [ ] **Step 5: Register the script**
+- [x] **Step 5: Register the script**
 
 In `package.json`, add the line above `"check:api"` so the `check:*` block stays
 alphabetical:
@@ -1247,7 +1248,7 @@ alphabetical:
     "check:alerts": "bun run scripts/check-alerts-drift.ts",
 ```
 
-- [ ] **Step 6: Run everything**
+- [x] **Step 6: Run everything**
 
 Run: `bun test && bun run check && bun run typecheck && bun run check:alerts`
 Expected: 679 pass / 0 fail; `tsc` exit 0; and
@@ -1273,7 +1274,7 @@ No unit test: this function is `mkdir` plus two `Bun.write` calls over already-t
 functions, and it is exercised end-to-end in Step 4. Step 3 of Task 6 covers the same
 generator through `writeScraper`, which does have a test.
 
-- [ ] **Step 1: Add the import**
+- [x] **Step 1: Add the import**
 
 In `src/index.ts`, directly above the `./brand.ts` import (biome's sort order):
 
@@ -1281,7 +1282,7 @@ In `src/index.ts`, directly above the `./brand.ts` import (biome's sort order):
 import { buildAlertRules, renderAlertsYaml, renderExclusions } from "./alerts.ts";
 ```
 
-- [ ] **Step 2: Add the usage line**
+- [x] **Step 2: Add the usage line**
 
 In the `usage()` heredoc, directly below the `scrape-init` line:
 
@@ -1289,7 +1290,7 @@ In the `usage()` heredoc, directly below the `scrape-init` line:
   pg-analyser alerts-init [--ref <ref>] [--dir <d>] write the Prometheus alerting-rule pack
 ```
 
-- [ ] **Step 3: Add the writer, directly above `async function main()`**
+- [x] **Step 3: Add the writer, directly above `async function main()`**
 
 ```ts
 /**
@@ -1332,7 +1333,7 @@ Then in `main()`'s switch, directly above `case "scrape-init":`:
 `scrape-init` there is no `if (!flags.ref) usage()` guard - an unscoped pack is the correct
 output for a single-project scraper, and `buildPanels("")` handles the empty matcher.
 
-- [ ] **Step 4: Run it**
+- [x] **Step 4: Run it**
 
 Run:
 ```bash
@@ -1349,7 +1350,7 @@ pg-analyser-abcdefghijklmnopqrst 8
 pg-analyser-abcdefghijklmnopqrst-optional 5
 ```
 
-- [ ] **Step 5: Check the unscoped form too**
+- [x] **Step 5: Check the unscoped form too**
 
 Run: `rm -rf /tmp/apack-noref && bun run src/index.ts alerts-init --dir /tmp/apack-noref && grep -c supabase_project_ref /tmp/apack-noref/alerts.yml`
 Expected: the write succeeds and `grep -c` prints `0` with exit status 1 (no matches).
@@ -1366,7 +1367,7 @@ Prometheus config and the compose file, so it writes and wires `alerts.yml` too.
 - Modify: `src/scraper.ts`
 - Test: `test/scraper.test.ts`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `test/scraper.test.ts`, inside the existing
 `test("emits a full stack embedding service_role as basic_auth", ...)`, append after the
@@ -1387,13 +1388,13 @@ In `test/scraper.test.ts`, inside the existing
     expect(await readFile(join(dir, ".gitignore"), "utf8")).not.toContain("alerts.yml");
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `bun test test/scraper.test.ts`
 Expected: FAIL on `expect(prom).toContain("rule_files:")` - "Expected to contain:
 'rule_files:'".
 
-- [ ] **Step 3: Wire it up**
+- [x] **Step 3: Wire it up**
 
 In `src/scraper.ts`, add the import above the `./config.ts` import:
 
@@ -1433,7 +1434,7 @@ Do NOT add `alerts.yml` to the generated `.gitignore`. That file lists `promethe
 because it embeds the service_role key; the rule pack embeds nothing, and the test asserts
 the distinction so nobody "tidies" it later.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `bun test test/scraper.test.ts && bun run check && bun run typecheck`
 Expected: 1 pass / 0 fail (18 expect() calls); `tsc` exit 0.
@@ -1446,7 +1447,7 @@ Expected: 1 pass / 0 fail (18 expect() calls); `tsc` exit 0.
 - Create: `docs/alerts.md`
 - Modify: `docs/grafana-prometheus.md`, `README.md`, `AGENTS.md`, `.gitignore`
 
-- [ ] **Step 1: Ignore the default output dir**
+- [x] **Step 1: Ignore the default output dir**
 
 In `.gitignore`, directly below the `/scraper/` block:
 
@@ -1455,7 +1456,7 @@ In `.gitignore`, directly below the `/scraper/` block:
 /alerts-pack/
 ```
 
-- [ ] **Step 2: Create `docs/alerts.md`**
+- [x] **Step 2: Create `docs/alerts.md`**
 
 ````markdown
 # Prometheus alerting-rule pack
@@ -1678,7 +1679,7 @@ Routing to a notifier (Alertmanager, or Grafana's own alerting over the same
 rule file) is deliberately out of scope - that part IS commodity.
 ````
 
-- [ ] **Step 3: Cross-link from `docs/grafana-prometheus.md`**
+- [x] **Step 3: Cross-link from `docs/grafana-prometheus.md`**
 
 In the "What is and isn't present" section, replace the closing sentence:
 
@@ -1697,7 +1698,7 @@ EBS rules go in a separate `-optional` group with a `requires` label, so an
 inert rule is never read as coverage.
 ```
 
-- [ ] **Step 4: README and AGENTS**
+- [x] **Step 4: README and AGENTS**
 
 In `README.md`, directly above the line
 "`--prometheus` trends take precedence over the history store when both exist.":
@@ -1742,7 +1743,7 @@ and in the module map, replace the `scraper.ts` entry with:
                  writing lives in index.ts doAlertsInit. Docs: docs/alerts.md
 ```
 
-- [ ] **Step 5: Full sensor sweep**
+- [x] **Step 5: Full sensor sweep**
 
 Run:
 ```bash
@@ -1760,6 +1761,8 @@ accepts every expression.
 ---
 
 ### Task 8: confirm the eight unconfirmed families against a live scrape
+
+Follow-up card: work-pg-analyser#28 (Tasks 1-7 shipped).
 
 This is the live-infrastructure step. It needs a PAT and a serving project, so it cannot
 run in CI and did not run in the dry run. Do it once, then the pack's metric names rest on

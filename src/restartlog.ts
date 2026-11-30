@@ -70,6 +70,7 @@ const STARTUP_GROUP_S = 120;
 // The offset is optional: "UTC" or a numeric "+08" / "-0530" / "+05:30" is
 // applied; a named zone other than UTC/GMT ("CEST") is read as UTC.
 // simplify: named-zone abbreviations are ambiguous; Supabase logs in UTC.
+// Parse real zone offsets if a self-hosted log ever emits local named zones.
 const RE_TS =
   /(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s*(UTC|GMT|[+-]\d{2}(?::?\d{2})?)\b)?/;
 const RE_STOP = /received (fast|smart|immediate) shutdown request/;

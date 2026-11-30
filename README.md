@@ -23,7 +23,7 @@ and [no-PAT](#no-pat-audit-by-connstring---no-pat----profile) sections below.
 | For                 | You need                                                                                | If missing                                                                                            |
 | ------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Running from source | [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install \| bash`)                     | `bun: command not found` at the shell. Or use the compiled binary (below), which needs nothing.       |
-| Auth (PAT modes)    | A Supabase **Personal Access Token** - `SUPABASE_ACCESS_TOKEN`, or run `supabase login` | The tool exits with `config error: no access token ...` and the token URL. (Not needed in no-PAT mode, which runs on a superuser `--db-url` instead.) |
+| Auth (PAT modes)    | A Supabase **Personal Access Token** - `SUPABASE_ACCESS_TOKEN`, or run `supabase login` | PAT-only commands exit with an actionable missing-PAT error (`no access token ...` or `no PAT and no --db-url ...`). No-PAT mode runs on a superuser `--db-url` instead. |
 | `pdf` / `full` only | A system **Chrome/Chromium** on PATH (or `PG_ANALYSER_CHROME=/path/to/chrome`)               | `pdf`/`full` exit with `no Chrome/Chromium found ...`. `analyze` and `report` (HTML) work without it. |
 
 pg-analyser checks each of these and fails with an actionable message - it never
@@ -68,10 +68,9 @@ bun run src/index.ts check ./reports/myproject --fail-on high  # CI gate: exit 1
 
 `report`/`pdf` emit a single combined document (`report.html` / `report.pdf`)
 structured as a pyramid: verdict + executive summary up top, then a **Resource
-snapshot** (30-day capacity/cost charts), **What's looking good**, and
-**Findings worth addressing** - each finding framed as _what's happening / why
-it matters (business + technical impact) / what to do_ - over the full evidence
-drill-down. `summary` remains as an optional standalone plain-language one-pager
+snapshot** (30-day capacity/cost charts), **Healthy** observations, and
+**Findings worth addressing** - each with an observation lede followed by
+_why it matters / Fix / Verify_ - over the full evidence drill-down. `summary` remains as an optional standalone plain-language one-pager
 for a non-engineering audience.
 
 ## Install as a command (`pg-analyser`)
@@ -105,7 +104,7 @@ Both give the same `pg-analyser <command>` UX; the rest of this README writes
 Audit every project in the account (writes an `index.html` linking them all):
 
 ```bash
-bun run src/index.ts full --all [--org <slug>]
+bun run src/index.ts full --all [--org <organization_id>]
 ```
 
 **Maximal coverage in one command:** if you also have superuser connstrings for
@@ -184,8 +183,10 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
       confirms the logs are readable, how far back they reach, and which node
       served them; reads are bounded (<=4 MB/file, <=20 MB/run) and compressed
       rotations are skipped. **Privacy: only parsed counts and reconstructed,
-      literal-free sample phrases are stored - never raw log text**, so query
-      literals / secrets / PII in the logs cannot reach `analysis.json`.
+      literal-free sample phrases are stored, plus a bounded set of per-event
+      metadata (relation, pid, application/user names, holders, queue and wait
+      duration) - never raw log text or query literals**. Raw query text cannot
+      reach `analysis.json`; application and user names remain visible.
     - **Retrospective from metrics** (`contention_episode`) - a mass-cancellation
       event is a synchronized burst of transaction rollbacks, active backends,
       and share-lock counts. The 30-day trend panels average a 10-minute event
@@ -236,8 +237,9 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   volume, 5xx rate, execution time), storage buckets + object usage
 - **Infra metrics** - the COMPLETE scrape (node_exporter + postgres_exporter +
   pgbouncer + supavisor + gotrue + realtime + postgREST, ~321 families) captured
-  in full to `analysis.json`; no curation. The HTML report shows a readable
-  key-metric slice; the whole corpus is in the data + the history store. 30-day
+  in full to `analysis.json`; no curation. The HTML report shows endpoint
+  availability and the number of captured families, not a curated metric slice.
+  The whole corpus is in the data + the history store. 30-day
   trends accumulate via `snapshot` (see below)
 
 Reports are structured as a pyramid: a ranked **findings summary** (Performance /
@@ -248,9 +250,9 @@ on the query outliers. Paused/unreachable projects render an honest degraded
 state, not misleading empties.
 
 Every heuristic is grounded in `docs/heuristics.md` (thresholds cite Supabase/
-Postgres sources). An on-by-default, soft-fail **sync check** annotates the
-footer with the catalog vintage and whether the vendored advisor lint SQL still
-matches upstream `supabase/splinter`; it skips silently when offline so runs stay
+Postgres sources). An on-by-default, soft-fail **sync check** logs and records
+in `analysis.json` the catalog vintage and whether the vendored advisor lint
+SQL still matches upstream `supabase/splinter`; it skips silently when offline so runs stay
 reproducible (`--no-sync-check` to disable). Live advisor lints are fetched per
 run and are always current.
 
@@ -473,7 +475,7 @@ installed as `supabase_admin` per project (see the `--amcheck` note above).
 ## 30-day trends
 
 No Supabase API returns 30 days of infra history - the metrics endpoint is a
-point-in-time scrape, and the analytics endpoints cap around 24h. Time series
+point-in-time scrape, and the analytics endpoints cap at about 7 days. Time series
 **must** be accumulated going forward (via `snapshot` -> the SQLite store), or
 pulled from a Grafana/Prometheus that already has the history (see above).
 
@@ -511,8 +513,9 @@ average, the way Grafana renders a wide range), so a long history still draws a
 clean sparkline. Snapshot resolution is your cron cadence; retention is a flat
 prune at `--retention-days`.
 
-Trends need >=2 snapshots to compute rates. Gauges (load, free memory/disk, DB
-size) plot directly; **counters** (`node_cpu_*`, `node_disk_*`, `node_network_*`)
+Trends need >=2 snapshots to compute rates. Resource gauges (database
+connections/size, memory/disk utilization and similar point-in-time values)
+plot directly; **counters** (`node_cpu_*`, `node_disk_*`, `node_network_*`)
 become CPU utilization %, disk IOPS, and throughput once two snapshots exist -
 exactly the panels a Grafana node_exporter dashboard shows. History is not
 retroactive; it accrues from your first `snapshot`.
@@ -527,10 +530,11 @@ series) and, when EBS is absent from an infra source, says so - a missing panel
 isn't a health signal.
 
 Flags: `--store <db>` (default `~/.pg-analyser/history.db`, keyed by ref so one
-store holds every project), `--retention-days <n>`. The trend **query window**
-is `--trend-days <n>` (default 30; `PG_ANALYSER_TREND_DAYS`, or a profile's
-`trendDays`, also set it) and auto-scopes down to a project's real data span, so
-a young project re-queries at its actual span instead of a mostly-empty 30d.
+store holds every project), `--retention-days <n>`. For a Prometheus/Grafana
+source, the trend **query window** is `--trend-days <n>` (default 30;
+`PG_ANALYSER_TREND_DAYS`, or a profile's `trendDays`) and auto-scopes down to
+the project's real data span. The SQLite store path loads all unpruned
+snapshots for the ref and does not apply `--trend-days`.
 
 ### Feed the corpus to Grafana (retroactive)
 
@@ -662,7 +666,7 @@ and green colourway. Deliver a client-ready report as-is, or white-label it with
 your own logo and colours.
 
 ```bash
-cp pg-analyser.brand.json.example pg-analyser.brand.json   # auto-loaded from the cwd
+cp sbperf.brand.json.example pg-analyser.brand.json   # auto-loaded from the cwd
 # ...or: --brand path/to/brand.json  /  PG_ANALYSER_BRAND=path/to/brand.json
 bun run src/index.ts report ./reports/myproject
 ```
@@ -699,9 +703,11 @@ cp pg-analyser.overlay.example.json pg-analyser.overlays/<ref>.json   # auto-loa
 bun run src/index.ts report ./reports/myproject
 ```
 
-- Hideable ids are the `drill()` section ids; notes are appended as Markdown.
+- Hideable ids are the allowlist in `src/overlay.ts` (`HIDEABLE_SECTIONS`), not
+  every `drill()` id; other ids warn and are ignored. Notes are appended as Markdown.
 - Precedence: `--overlay` > `PG_ANALYSER_OVERLAY` > `./pg-analyser.overlays/<ref>.json` >
-  `~/.pg-analyser/overlays/<ref>.json` > none.
+  `./sbperf.overlays/<ref>.json` > `~/.pg-analyser/overlays/<ref>.json` >
+  `~/.sbperf/overlays/<ref>.json` > none.
 - Purely cosmetic - the underlying data and findings are unchanged. Overlays are
   gitignored (keep the `.example`).
 
@@ -726,12 +732,12 @@ a sweep.
 
 | Symptom                                              | Fix                                                                                                                                  |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `SUPABASE_ACCESS_TOKEN is required`                  | Set the PAT (https://supabase.com/dashboard/account/tokens).                                                                         |
+| `no access token` / `no PAT and no --db-url`         | Set the PAT (https://supabase.com/dashboard/account/tokens), or pass a superuser `--db-url` for no-PAT mode.                         |
 | `cannot read project <ref>` / 401                    | Wrong ref or the token lacks access to that project's org.                                                                           |
 | `no Chrome/Chromium found`                           | Install `chromium`, or `export PG_ANALYSER_CHROME=/path/to/chrome`. `analyze`/`report` work without it - only `pdf` needs it.             |
 | `no analysis.json in <dir>`                          | Run `analyze` (or `full`) before `report`/`pdf`/`narrate`.                                                                           |
 | `narrate needs an LLM: set PG_ANALYSER_LLM_...`           | Set `PG_ANALYSER_LLM_BASE_URL` + `PG_ANALYSER_LLM_MODEL` (see the Narrative section).                                                          |
-| Footer says advisor lint SQL drifted / catalog stale | Re-vendor `src/splinter.sql` from `supabase/splinter`, or re-review `docs/heuristics.md`. Advisory only; `--no-sync-check` skips it. |
+| Log says advisor lint SQL drifted / catalog stale    | Re-vendor `src/splinter.sql` from `supabase/splinter`, or re-review `docs/heuristics.md`. Advisory only; `--no-sync-check` skips it. |
 | Report shows a degraded/empty state                  | Project is paused or unreachable - empty sections mean "not collected", not "clean". The collection-notes section lists why.         |
 | A sweep is too quiet / you want per-plane detail     | Set `PG_ANALYSER_LOG_LEVEL=info` (or `debug`); a multi-project sweep quiets routine INFO by default (see Logging).                        |
 | A sweep stalls on one project's API / metrics call   | Each HTTP attempt times out after 120s (`request to ... timed out after ...ms`, recorded as a collection note). Tune with `PG_ANALYSER_HTTP_TIMEOUT_MS` (ms; `0` disables). |
@@ -745,7 +751,7 @@ as "Stats window". Postgres resets every counter and every vacuum/analyze
 timestamp when it starts from an unclean shutdown, a crash or a recovery, so a
 10-day window means "since then", not "ever". Titles say so where it matters
 ("no vacuum on record in the ~10d stats window"), and findings carry a
-low-confidence caveat below a 7-day window. The report footer names the
+low-confidence caveat below a 7-day window. The report header names the
 pg-analyser version that produced it; if it is behind the tree you are
 reading, rebuild before attributing a finding to a rule.
 

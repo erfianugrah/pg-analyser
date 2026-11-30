@@ -188,11 +188,11 @@ only rung (Task 3).
 
 **Files:** `src/sql.ts`, `src/schemas.ts`, `src/collect.ts`, `test/sql.test.ts`.
 
-- [ ] Write the test first in `test/sql.test.ts`: `QUERIES.txidWraparound`
+- [x] Write the test first in `test/sql.test.ts`: `QUERIES.txidWraparound`
       contains `reltoastrelid`, `greatest(`, and a `remaining` column;
       `QUERIES.multixactWraparound` likewise; `QUERIES.databaseFreezeAge`
       contains `pg_database` and `datfrozenxid`.
-- [ ] Extend `QUERIES.txidWraparound` to `LEFT JOIN pg_class t ON c.reltoastrelid
+- [x] Extend `QUERIES.txidWraparound` to `LEFT JOIN pg_class t ON c.reltoastrelid
       = t.oid` and rank on `greatest(age(c.relfrozenxid), age(t.relfrozenxid))`.
       Emit columns: `schema`, `table`, `xid_age` (the greatest), `toast_age`
       (nullable), `remaining` (`XID_CEILING - xid_age`, computed in SQL as
@@ -200,14 +200,14 @@ only rung (Task 3).
       is double precision), `pct_wraparound` (unchanged formula, so existing
       findings keep working). Keep `relkind in ('r','m')`: a partitioned parent
       has `relfrozenxid = 0`, which ages to 2147483647 (measured).
-- [ ] Same TOAST treatment for `QUERIES.multixactWraparound` using
+- [x] Same TOAST treatment for `QUERIES.multixactWraparound` using
       `mxid_age(...relminmxid)` and a `remaining` column.
-- [ ] Add `QUERIES.databaseFreezeAge`: one row per database from `pg_database` -
+- [x] Add `QUERIES.databaseFreezeAge`: one row per database from `pg_database` -
       `datname`, `age(datfrozenxid) as xid_age`, `mxid_age(datminmxid) as
       mxid_age`, `remaining`. This is the AUTHORITATIVE number (it includes
       catalogs, which the per-table query excludes and which a logical slot's
       `catalog_xmin` ages first). Both tiers - `pg_database` is world readable.
-- [ ] Add the plane field `databaseFreezeAge: SqlRows.default([])` to
+- [x] Add the plane field `databaseFreezeAge: SqlRows.default([])` to
       `src/schemas.ts` and wire `sql("databaseFreezeAge")` into the
       `Promise.all` in `src/collect.ts` (both the destructure and the returned
       object - they are positional, keep them aligned).
@@ -228,9 +228,9 @@ documents exactly these.
 
 **Files:** `src/sql.ts`, `src/schemas.ts`, `src/collect.ts`, `test/sql.test.ts`.
 
-- [ ] Test first: each new query key exists, is read-only (already enforced
+- [x] Test first: each new query key exists, is read-only (already enforced
       globally by `test/sql.test.ts`), and names the view it reads.
-- [ ] Extend `QUERIES.replicationSlots` with `wal_status`, `xmin`,
+- [x] Extend `QUERIES.replicationSlots` with `wal_status`, `xmin`,
       `catalog_xmin`, `active_pid`, plus `age(xmin)` and `age(catalog_xmin)` as
       `xmin_age` / `catalog_xmin_age` (nullable - measured: a physical slot has
       both NULL, a logical slot has `catalog_xmin` set and `xmin` NULL; sort
@@ -238,10 +238,10 @@ documents exactly these.
       versions Supabase runs).
       Keep every existing column: `retained_wal_bytes` is consumed by
       `store.ts`'s `slot_wal_retained_max_bytes` scalar and by two findings.
-- [ ] Add `QUERIES.preparedXacts`: `gid`, `database`, `owner`, `prepared` (text),
+- [x] Add `QUERIES.preparedXacts`: `gid`, `database`, `owner`, `prepared` (text),
       `age(transaction) as xid_age` from `pg_prepared_xacts`. World readable;
       normally empty.
-- [ ] Add `QUERIES.xminHolders`: from `pg_stat_activity` where `backend_xmin IS
+- [x] Add `QUERIES.xminHolders`: from `pg_stat_activity` where `backend_xmin IS
       NOT NULL OR backend_xid IS NOT NULL`, project `pid`, `datname`, `usename`,
       `state`, `backend_type`, `age(backend_xmin) as xmin_age`,
       `age(backend_xid) as xid_age`, `extract(epoch from (now() - xact_start))`
@@ -254,12 +254,12 @@ documents exactly these.
       idle-in-transaction backend holding an ancient xmin is exactly the thing
       `longRunning` was designed to exclude and this query exists to catch, and
       on the read-only tier those two columns are NULL anyway (measured).
-- [ ] Add `QUERIES.replicationXmin`: from `pg_stat_replication` -
+- [x] Add `QUERIES.replicationXmin`: from `pg_stat_replication` -
       `application_name`, `state`, `sync_state`, `age(backend_xmin) as
       xmin_age`. This is the `hot_standby_feedback` holder class (a read replica
       pinning the primary's horizon). May be denied on the PAT tier; that is
       what `safe()` is for, so do NOT tier-gate it.
-- [ ] Add all four as `SqlRows.default([])` plane fields (`preparedXacts`,
+- [x] Add all four as `SqlRows.default([])` plane fields (`preparedXacts`,
       `xminHolders`, `replicationXmin`) in `src/schemas.ts` and wire them into
       `collect.ts`.
 
@@ -271,14 +271,14 @@ documents exactly these.
 
 **Files:** `src/heuristics.ts` (constants), `src/findings.ts`, `test/findings.test.ts`.
 
-- [ ] Test first: a fixture whose worst table has `xid_age` 250_000_000 and
+- [x] Test first: a fixture whose worst table has `xid_age` 250_000_000 and
       `remaining` 1_897_483_647 produces a finding with
       `heuristicId === "txid_wraparound"` (today it produces nothing);
       a fixture at 30_000_000 remaining is `high`; at 2_000_000 remaining the
       finding title states writes are already being refused.
-- [ ] Add the constants from the table above to `THRESHOLDS` (or as sibling
+- [x] Add the constants from the table above to `THRESHOLDS` (or as sibling
       exports where a raw count reads better than a percentage).
-- [ ] Rewrite the txid branch in `deriveFindings` to rank on the ABSOLUTE
+- [x] Rewrite the txid branch in `deriveFindings` to rank on the ABSOLUTE
       numbers, falling back to the pct only when `remaining` is absent (old
       `analysis.json` files predate the column - keep them renderable):
       - `remaining <= freezeStopRemaining` -> high, title says XID assignment is
@@ -288,12 +288,12 @@ documents exactly these.
       - `xid_age >= freezeBlockedAge` -> med by default; **high when a blocker
         from Task 2 is present** (see Task 4).
       - else keep the existing pct rungs.
-- [ ] Title and evidence must carry BOTH numbers: age consumed and transactions
+- [x] Title and evidence must carry BOTH numbers: age consumed and transactions
       remaining. A percentage of an arbitrary 2e9 denominator is not an operator
       number; "1.9B transactions remaining" is.
-- [ ] Apply the same absolute treatment to the multixact branch (its ceiling and
+- [x] Apply the same absolute treatment to the multixact branch (its ceiling and
       its `remaining` are separate; do not share a variable).
-- [ ] The DB-level row from Task 1 takes precedence over the per-table max when
+- [x] The DB-level row from Task 1 takes precedence over the per-table max when
       it is larger (it includes catalogs). Report which one drove the number.
 
 **Verify:** `bun test test/findings.test.ts`.
@@ -304,31 +304,31 @@ documents exactly these.
 
 **Files:** `src/findings.ts`, `src/heuristics.ts`, `test/findings.test.ts`.
 
-- [ ] Test first, one case per holder class, each asserting the heuristic id and
+- [x] Test first, one case per holder class, each asserting the heuristic id and
       that the finding names the offending object (slot name / gid / pid).
-- [ ] `xmin_horizon_blocked` (Capacity, high when freeze age is also past
+- [x] `xmin_horizon_blocked` (Capacity, high when freeze age is also past
       `freezeBlockedAge`, else med): fires when any of - a slot with
       `wal_status = 'lost'`, a slot with `xmin_age`/`catalog_xmin_age >=
       xminHolderAge`, a prepared xact with `xid_age >= xminHolderAge`, a
       `pg_stat_activity` row with `xmin_age`/`xid_age >= xminHolderAge`, or a
       `pg_stat_replication` row with `xmin_age >= xminHolderAge`. The title
       names the WORST holder and its class; the evidence lists the rest.
-- [ ] `replication_slot_lost` (Capacity, high): a slot with `wal_status =
+- [x] `replication_slot_lost` (Capacity, high): a slot with `wal_status =
       'lost'` is invalidated - it is no longer usable AND it stops pinning WAL,
       but its consumer is broken. This must NOT be reported merely as "inactive
       slot retaining WAL" (the existing `wal_retained_inactive_slot` finding).
       Suppress that one for slots already reported as lost, the same way advisor
       lints suppress their SQL fallbacks.
-- [ ] `prepared_xact_old` (Capacity, med; high past `xminHolderAge`): an orphaned
+- [x] `prepared_xact_old` (Capacity, med; high past `xminHolderAge`): an orphaned
       two-phase commit. Supabase projects rarely use 2PC, so any row here is
       worth a card.
-- [ ] `freeze_blocked_no_holder` (Capacity, high): `xid_age >= freezeBlockedAge`
+- [x] `freeze_blocked_no_holder` (Capacity, high): `xid_age >= freezeBlockedAge`
       AND every holder query came back empty AND at least one of them actually
       ran (do not fire when the whole plane errored - check `a.errors`). This is
       the runbook's escalation branch: no explicable holder at this age means
       re-run with `--amcheck` and treat it as an incident. The card must say
       that plainly and must not speculate about the cause.
-- [ ] Enrich the `txid_wraparound` finding's evidence with the named blocker when
+- [x] Enrich the `txid_wraparound` finding's evidence with the named blocker when
       one exists, so the two cards read as one story rather than two coincidences.
 
 **Verify:** `bun test test/findings.test.ts`.
@@ -344,27 +344,27 @@ If an xmin holder exists, that vacuum CANNOT advance `relfrozenxid` past the
 horizon: it runs, reports success, and changes nothing. The reader then concludes
 the tool was wrong.
 
-- [ ] Test first: `meta("txid_wraparound").remediation` mentions clearing the
+- [x] Test first: `meta("txid_wraparound").remediation` mentions clearing the
       xmin holder BEFORE vacuum (assert ordering by index-of, not by exact
       wording); the `sql` block contains `pg_replication_slots`,
       `pg_prepared_xacts` and `pg_stat_activity`; `howToVerify` mentions
       `remaining`.
-- [ ] Rewrite `txid_wraparound`: diagnose the horizon first (the three views),
+- [x] Rewrite `txid_wraparound`: diagnose the horizon first (the three views),
       clear the holder, then vacuum. State the superuser caveat (a non-superuser
       VACUUM cannot advance `datfrozenxid` because it cannot process catalogs).
-- [ ] Fix the two verified-wrong specifics: at the emergency stage use plain
+- [x] Fix the two verified-wrong specifics: at the emergency stage use plain
       `VACUUM`, NOT `VACUUM FULL` (needs an XID) and NOT `VACUUM FREEZE` (more
       work than required). Keep `VACUUM (FREEZE)` only in the non-emergency,
       no-blocker, catch-up case and say which case is which.
-- [ ] Add catalogue entries for every heuristic id introduced in Task 4, each
+- [x] Add catalogue entries for every heuristic id introduced in Task 4, each
       with `whyItMatters`, `remediation`, `sql`, `howToVerify`, `docUrl`
       (`https://www.postgresql.org/docs/current/routine-vacuuming.html` for the
       wraparound family; the slot entries point at the replication-slots page).
       `plane: "Vacuum"` for the freeze family; the slot entries may use
       `"Storage"` where WAL retention is the consequence.
-- [ ] Remediation strings are ASCII, one line, copy-pasteable - the existing
+- [x] Remediation strings are ASCII, one line, copy-pasteable - the existing
       catalogue convention.
-- [ ] `bun run check:docurls` must stay green (every new `docUrl` 200s).
+- [x] `bun run check:docurls` must stay green (every new `docUrl` 200s).
 
 **Verify:** `bun test test/heuristics.test.ts && bun run check:docurls`.
 
@@ -374,21 +374,21 @@ the tool was wrong.
 
 **Files:** `src/sql.ts`, `src/findings.ts`, `src/heuristics.ts`, tests.
 
-- [ ] Test first: `QUERIES.pgSettings` contains `autovacuum_freeze_max_age`; a
+- [x] Test first: `QUERIES.pgSettings` contains `autovacuum_freeze_max_age`; a
       fixture with `autovacuum_freeze_max_age = 2000000000` (a value that
       disables the safety escalation in practice) produces
       `heuristicId === "autovacuum_freeze_tuning"`.
-- [ ] Add to the `pgSettings` allowlist: `autovacuum`,
+- [x] Add to the `pgSettings` allowlist: `autovacuum`,
       `autovacuum_freeze_max_age`, `autovacuum_multixact_freeze_max_age`,
       `vacuum_freeze_min_age`, `vacuum_freeze_table_age`,
       `autovacuum_max_workers`, `autovacuum_naptime`,
       `autovacuum_vacuum_cost_delay`, `autovacuum_vacuum_cost_limit`,
       `hot_standby_feedback`.
-- [ ] Add `autovacuum_freeze_tuning` to `configTuningFindings`: fires when
+- [x] Add `autovacuum_freeze_tuning` to `configTuningFindings`: fires when
       `autovacuum` is off (high - nothing will ever freeze), or when
       `autovacuum_freeze_max_age` is set so high that the forced anti-wraparound
       vacuum would not trigger before `freezeBlockedAge` (med).
-- [ ] Use the freeze knobs as CONTEXT on the txid finding: state whether the
+- [x] Use the freeze knobs as CONTEXT on the txid finding: state whether the
       oldest table is already past `autovacuum_freeze_max_age` (i.e. Postgres
       should already be running an anti-wraparound vacuum on it - which, if the
       age is still climbing, is itself proof of a blocker).
@@ -408,16 +408,16 @@ the tool was wrong.
 `mxid_max_age` as **"Multixact-ID age (max)"**, unit `""`. Add them to
 `SCALAR_DEFS` in `src/trends.ts` alongside the existing three.
 
-- [ ] Test first: snapshotting two analyses one day apart with `xid_age`
+- [x] Test first: snapshotting two analyses one day apart with `xid_age`
       100_000_000 then 150_000_000 stores a `txid_max_age` scalar for each, and
       a fixture carrying that series produces a `wraparound_projected` finding
       whose title contains a day count.
-- [ ] Add to `SCALAR_KEYS`: `txid_max_age` (max `xid_age` across
+- [x] Add to `SCALAR_KEYS`: `txid_max_age` (max `xid_age` across
       `txidWraparound`, or the DB-level row when larger), `mxid_max_age`,
       `xmin_holder_max_age` (max age across the Task 2 holder rows, null when
       none). Null-safe: `pick` returns `null` when the plane is empty, which the
       store already handles.
-- [ ] Add `wraparound_projected` (Capacity): using `trendstats` -
+- [x] Add `wraparound_projected` (Capacity): using `trendstats` -
       `sufficient()` gating (its defaults are 12 points over 3 days),
       `trendStat()` and `projectDaysTo()` - report days until
       `XID_CEILING` at the observed burn rate. Severity: high inside
@@ -425,7 +425,7 @@ the tool was wrong.
       The card must state the observation window, because a projection from two
       snapshots is a straight line through two points and the reader deserves
       to know that.
-- [ ] Do NOT emit a projection when `sufficient()` is false. A fabricated ETA is
+- [x] Do NOT emit a projection when `sufficient()` is false. A fabricated ETA is
       worse than no ETA - this is the same rule the existing capacity findings
       already follow.
 
@@ -443,12 +443,12 @@ platform saw from outside.
 **Files:** `src/freezelog.ts` (new), `src/collect.ts`, `src/schemas.ts`,
 `src/findings.ts`, `src/heuristics.ts`, `test/freezelog.test.ts` (new).
 
-- [ ] Test first, against synthetic log text (no live server): the parser
+- [x] Test first, against synthetic log text (no live server): the parser
       extracts (a) `must be vacuumed within N transactions` -> the smallest N
       seen and its timestamp, (b) `oldest xmin is far in the past`, (c)
       `to prevent wraparound` autovacuum lines with the relation named, and
       returns null/empty for unrelated log text.
-- [ ] Implement `parseFreezeLog(text: string): FreezeLogSummary | null` in
+- [x] Implement `parseFreezeLog(text: string): FreezeLogSummary | null` in
       `src/freezelog.ts`. Pure, no I/O, no dependency - copy the shape of
       `src/locklog.ts` (regexes at module scope, one pass over lines, a bounded
       sample of matching lines kept for evidence). **Shape contract** (pinned by
@@ -457,15 +457,15 @@ platform saw from outside.
          antiWraparoundVacuums: number, relations: string[], samples: string[] }`,
       and `null` when the text contains none of the three patterns.
       `mustVacuumWithin` is the SMALLEST N seen (worst moment in the window).
-- [ ] The two upstream-documented strings are quoted verbatim in the doc block
+- [x] The two upstream-documented strings are quoted verbatim in the doc block
       above the regexes. The `oldest xmin` and `to prevent wraparound` variants
       are NOT quoted in the Postgres docs we have; mark them in a comment as
       pattern-matched from field reports and keep the parser tolerant (do not
       anchor on surrounding punctuation), so a wording difference degrades to a
       miss rather than a crash.
-- [ ] Wire it where `lockWave` is wired in `collect.ts` (same superuser gate,
+- [x] Wire it where `lockWave` is wired in `collect.ts` (same superuser gate,
       same log tail - do NOT read the log twice; reuse the text already read).
-- [ ] Add plane field `freezeLog` (nullable object, `.default(null)` or
+- [x] Add plane field `freezeLog` (nullable object, `.default(null)` or
       `.nullable()` per the existing `lockWave` shape) and a finding
       `wraparound_log_warning` (Capacity, high): Postgres itself is warning.
       This is the strongest possible evidence and outranks every estimate -
@@ -479,16 +479,16 @@ platform saw from outside.
 
 **Files:** `src/report/render.ts`, `test/render.test.ts`.
 
-- [ ] Test first: rendering an analysis with holder rows produces a section
+- [x] Test first: rendering an analysis with holder rows produces a section
       whose id is `xmin`, and the freeze section shows `remaining`.
-- [ ] Extend the `txid` drill to show `xid_age`, `toast_age`, `remaining`, plus
+- [x] Extend the `txid` drill to show `xid_age`, `toast_age`, `remaining`, plus
       the DB-level row.
-- [ ] Add `drill("xmin", "Transaction-horizon holders", ...)` rendering the four
+- [x] Add `drill("xmin", "Transaction-horizon holders", ...)` rendering the four
       holder planes (slots with xmin, prepared xacts, activity holders, standby
       feedback) as one section. Empty planes render nothing, per the existing
       point-in-time convention.
-- [ ] Extend the slots drill with `wal_status` and the two xmin ages.
-- [ ] Fleet index: add a headroom column (transactions remaining, or the ETA in
+- [x] Extend the slots drill with `wal_status` and the two xmin ages.
+- [x] Fleet index: add a headroom column (transactions remaining, or the ETA in
       days when a projection exists) so a sweep answers "which project is at
       risk" without opening N reports. Keep it a plain column - no new colour
       scheme, no badge component (see the design ethos: density over decoration).
@@ -504,17 +504,17 @@ platform saw from outside.
 
 **Files:** `AGENTS.md`, `README.md`, `docs/` as needed, `scripts/check-*.ts`.
 
-- [ ] Update the `sql.ts` inventory paragraph in `AGENTS.md` to name the new
+- [x] Update the `sql.ts` inventory paragraph in `AGENTS.md` to name the new
       queries, and the `findings.ts` paragraph to name the new findings, in the
       same register as the existing text (dense, factual, no marketing).
-- [ ] State the read-only stance explicitly where the new remediation SQL is
+- [x] State the read-only stance explicitly where the new remediation SQL is
       described: pg-analyser PRINTS `pg_drop_replication_slot(...)` /
       `ROLLBACK PREPARED ...` / `pg_terminate_backend(...)`; it never runs them.
-- [ ] `scripts/check-inspect-drift.ts` needs NO new manifest entry: none of
+- [x] `scripts/check-inspect-drift.ts` needs NO new manifest entry: none of
       these queries are derived from the upstream CLI's inspect set (they come
       from the Postgres routine-vacuuming docs and the support runbook). Say so
       in a comment rather than silently omitting them.
-- [ ] Re-run every advisory check; none may regress:
+- [x] Re-run every advisory check; none may regress:
       `bun run check:api && bun run check:inspect && bun run check:lints &&
       bun run check:schemas && bun run check:docurls`.
 
