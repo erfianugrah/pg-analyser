@@ -32,7 +32,7 @@ enumerates + serves API/metrics; matched projects upgrade to superuser SQL).
 | `bun run src/index.ts bench --db-url <c> [-f x.sql\|-b tpcb-like]` | pgbench with methodology guardrails (client-saturation check, warmup + N runs, exact percentiles from `-l`, pg_settings snapshot) -> bench_runs in the history store. `--list` / `--show <id>` / `--compare <a> <b>` read it. Docs: docs/bench-design.md |
 | `bun run src/index.ts full --ref <ref>` | analyze + report + pdf |
 | `bun run src/index.ts full --ref <r1>,<r2> ...` / `--ref-file <f>` | audit a subset of projects -> combined org/project index (PAT-only). `--ref` repeatable + comma/space lists; `--ref-file` reads a .txt/.csv (ref-shaped tokens only) |
-| `bun run src/index.ts full --all [--org <slug>]` | audit every project -> `index.html`. Projects whose ref matches a connstring (`--db-config` / `--db-url` / `PG_ANALYSER_DB_URL` / auto-loaded `pg-analyser.databases.json`) are AUTO-UPGRADED to the superuser SQL tier (PAT still serves API planes + metrics) - the maximal-coverage fleet command: `full --all --db-config <json> [--amcheck]` |
+| `bun run src/index.ts full --all [--org <organization_id>]` | audit every project -> `index.html`. Projects whose ref matches a connstring (`--db-config` / `--db-url` / `PG_ANALYSER_DB_URL` / auto-loaded `pg-analyser.databases.json`) are AUTO-UPGRADED to the superuser SQL tier (PAT still serves API planes + metrics) - the maximal-coverage fleet command: `full --all --db-config <json> [--amcheck]` |
 | `bun run src/index.ts full --profile <file.json>` | no-PAT sweep: force-no-PAT + per-region Grafana + target DBs, all in one gitignored JSON -> per-DB reports + index. REPEATABLE: chain `--profile a.json --profile b.json` into ONE combined index, each DB keeping its own mode (PAT vs no-PAT) + Grafana + trend window |
 | `bun run src/index.ts full --db-url <connstr>` | superuser SQL tier (augments the PAT, or SOLE source in no-PAT mode); repeatable / `--db-config <file>` for a multi-DB sweep |
 | `bun run src/index.ts analyze --ref <ref> --db-url <c> --amcheck[ heap]` | opt-in data-integrity: `bt_index_check` on app B-tree indexes (light); `heap` adds `verify_heapam` (heavy). Superuser + amcheck-installed only; never CREATEs the extension |
@@ -347,7 +347,7 @@ src/
                  `storage` (bucket-access RLS policies are user-authored).
   metrics.ts     Prometheus text parser + legacy allowlist (collect captures
                  the FULL scrape; curate() is test-only, and the HTML shows
-                 only endpoint availability + captured-family count)
+                 only endpoint availability + parsed sample count)
   collect.ts     orchestrate all planes -> validated Analysis (per-source errors
                  captured); captures the COMPLETE metrics corpus (334 in the
                  2026-11-30 live capture
@@ -1069,7 +1069,7 @@ PG17 project):
   simple-query protocol (multi-statement tolerant) and populates
   advisors.performance from it (splinter.ts + DirectSqlRunner.runMulti). The
   hosted 400 is still recorded as a harmless collection note.
-- Generic Postgres (work-pg-analyser#27): the vendored lints pass text role
+- Generic Postgres Splinter roles: the vendored lints pass text role
   names to `has_*_privilege`, which raises when `anon`/`authenticated` does not
   exist. `splinterSqlForPostgres()` prepends pg_temp helpers that return false
   only for absent roles; it creates no target roles and leaves splinter.sql
@@ -1077,11 +1077,17 @@ PG17 project):
   (`acceptance/live-splinter.ts`, wired into `bun run test:live`) and on the
   self-hosted memledger DB: 15 performance + 25 security advisors instead of
   the previous `role "anon" does not exist` collection failure (2026-11-30).
-- no-PAT PITR (work-pg-analyser#30): `pitr_absent` only fires when the
+- no-PAT PITR remediation: `pitr_absent` only fires when the
   Management backups plane is absent, so its remediation is generic self-hosted
   WAL archiving (archive_mode/archive_command/off-site WAL + restore drill),
   not a Supabase plan add-on. Regression test covers the wording and the
   PostgreSQL continuous-archiving doc link (6af5676).
+- Alert metric confirmation: the 2026-11-30 live
+  scrape returned 334 families. Five CORPUS_GAPS entries were promoted; six
+  remain for optional PSI, synthetic `up` and CloudWatch. The committed
+  fixture is a full anonymised capture. Management API api-keys needs
+  `?reveal=true`; use the `monitoring_metrics` secret for basic-auth metrics
+  collection, not the default masked value (c86079a).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
@@ -1090,7 +1096,7 @@ PG17 project):
   2026-11-30 live capture / ~850
   samples on a real project. `collect` captures ALL of it (no curation) into
   analysis.json + the SQLite store - the complete corpus is the product. The
-  deterministic report shows only endpoint availability + family count, not a
+  deterministic report shows only endpoint availability + sample count, not a
   curated metric slice. Design intent (2026-07): collect the whole corpus now;
   analysis/report/PDF becomes an LLM pass over the corpus later. Never gate
   storage behind a display allowlist.

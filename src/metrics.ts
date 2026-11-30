@@ -55,7 +55,7 @@ function parseLabels(s: string): Record<string, string> {
  * DISPLAY-ONLY curation. `collect` captures the FULL scrape (334 families in the 2026-11-30 live capture)
  * into analysis.json + the history store - nothing is dropped at collection.
  * This allowlist only picks the readable key point-in-time slice the HTML
- * report's metrics table shows (report/render metricsTable); the full corpus is
+ * report's metrics table shows (report/render metricsStatus); the full corpus is
  * always available in analysis.json and trendable from the store. Do NOT use
  * this to gate what gets stored.
  */
