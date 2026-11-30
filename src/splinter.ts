@@ -15,6 +15,41 @@ import type { SqlRunner } from "./sqlrunner.ts";
 
 export { SPLINTER_SQL };
 
+const ROLE_PRIVILEGE_GUARDS = `
+create or replace function pg_temp.splinter_has_table_privilege(role_name text, table_oid oid, privilege text)
+returns boolean language sql stable set search_path = pg_catalog as $$
+  select case when to_regrole(role_name) is null then false
+    else pg_catalog.has_table_privilege(role_name, table_oid, privilege) end
+$$;
+create or replace function pg_temp.splinter_has_column_privilege(role_name text, table_oid oid, column_number smallint, privilege text)
+returns boolean language sql stable set search_path = pg_catalog as $$
+  select case when to_regrole(role_name) is null then false
+    else pg_catalog.has_column_privilege(role_name, table_oid, column_number, privilege) end
+$$;
+create or replace function pg_temp.splinter_has_function_privilege(role_name text, function_oid oid, privilege text)
+returns boolean language sql stable set search_path = pg_catalog as $$
+  select case when to_regrole(role_name) is null then false
+    else pg_catalog.has_function_privilege(role_name, function_oid, privilege) end
+$$;
+`;
+
+/**
+ * Supabase's lints pass role names as text to has_*_privilege. Postgres
+ * raises when that role does not exist, which otherwise aborts every lint on
+ * a generic self-hosted database. Temporary helpers make only those checks
+ * false for absent roles; no roles are created and the vendored SQL is
+ * unchanged for upstream drift checks.
+ */
+export function splinterSqlForPostgres(): string {
+  const guarded = SPLINTER_SQL.replaceAll(
+    "pg_catalog.has_table_privilege(",
+    "pg_temp.splinter_has_table_privilege(",
+  )
+    .replaceAll("pg_catalog.has_column_privilege(", "pg_temp.splinter_has_column_privilege(")
+    .replaceAll("pg_catalog.has_function_privilege(", "pg_temp.splinter_has_function_privilege(");
+  return ROLE_PRIVILEGE_GUARDS + guarded;
+}
+
 /** Validate all splinter lint rows against the Advisor schema. */
 export function parseSplinterLints(rows: unknown[]): Advisor[] {
   return z.array(Advisor).parse(rows);
@@ -42,7 +77,7 @@ export function parseSplinterSecurityLints(rows: unknown[]): Advisor[] {
  */
 export async function collectSplinterLints(runner: SqlRunner): Promise<Advisor[]> {
   if (!runner.runMulti) return [];
-  const sets = await runner.runMulti(SPLINTER_SQL);
+  const sets = await runner.runMulti(splinterSqlForPostgres());
   let lints: SqlRow[] = [];
   for (const s of sets) if (s.length > lints.length) lints = s;
   return parseSplinterLints(lints);

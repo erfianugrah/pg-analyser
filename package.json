@@ -24,7 +24,7 @@
     "check:docurls": "bun run scripts/check-docurls.ts",
     "smoke": "bun run smoke.ts",
     "build": "bun run scripts/build.ts",
-    "test:live": "bun acceptance/live-sql.ts && bun acceptance/live-catalogue-sql.ts && bun acceptance/live-promtool.ts"
+    "test:live": "bun acceptance/live-sql.ts && bun acceptance/live-catalogue-sql.ts && bun acceptance/live-splinter.ts && bun acceptance/live-promtool.ts"
   },
   "dependencies": {
     "zod": "4.6.6"

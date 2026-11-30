@@ -4,6 +4,8 @@ import {
   collectSplinterPerfLints,
   parseSplinterPerfLints,
   parseSplinterSecurityLints,
+  SPLINTER_SQL,
+  splinterSqlForPostgres,
 } from "../src/splinter.ts";
 import type { SqlRunner } from "../src/sqlrunner.ts";
 
@@ -74,6 +76,18 @@ describe("parseSplinterSecurityLints", () => {
       secLint("rls_disabled_in_public"),
     ]);
     expect(out.map((l) => l.name)).toEqual(["auth_users_exposed", "rls_disabled_in_public"]);
+  });
+});
+
+describe("splinterSqlForPostgres", () => {
+  test("guards role privilege checks without changing the vendored SQL", () => {
+    const prepared = splinterSqlForPostgres();
+    expect(prepared).toContain("pg_temp.splinter_has_table_privilege");
+    expect(prepared).toContain("pg_temp.splinter_has_column_privilege");
+    expect(prepared).toContain("pg_temp.splinter_has_function_privilege");
+    expect(prepared).toContain("to_regrole(role_name) is null then false");
+    expect(prepared).not.toContain("pg_catalog.has_table_privilege('anon'");
+    expect(SPLINTER_SQL).not.toContain("pg_temp.splinter_");
   });
 });
 

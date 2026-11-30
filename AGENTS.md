@@ -1057,6 +1057,14 @@ PG17 project):
   simple-query protocol (multi-statement tolerant) and populates
   advisors.performance from it (splinter.ts + DirectSqlRunner.runMulti). The
   hosted 400 is still recorded as a harmless collection note.
+- Generic Postgres (work-pg-analyser#27): the vendored lints pass text role
+  names to `has_*_privilege`, which raises when `anon`/`authenticated` does not
+  exist. `splinterSqlForPostgres()` prepends pg_temp helpers that return false
+  only for absent roles; it creates no target roles and leaves splinter.sql
+  byte-identical for drift checks. Verified on a throwaway PG19 cluster
+  (`acceptance/live-splinter.ts`, wired into `bun run test:live`) and on the
+  self-hosted memledger DB: 15 performance + 25 security advisors instead of
+  the previous `role "anon" does not exist` collection failure (2026-11-30).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
