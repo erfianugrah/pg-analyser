@@ -245,8 +245,8 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
 Reports are structured as a pyramid: a ranked **findings summary** (Performance /
 Security / Capacity) with a severity bar up top, a **Resource snapshot**, a
 **Healthy** pass (confirmed-healthy checks, only asserted when actually
-measured), findings, collapsible evidence drill-downs with inline-SVG bar
-charts, then capabilities, infrastructure and PG tuning params. Paused/unreachable projects render an honest degraded
+measured), findings, capabilities, infrastructure and PG tuning params, then
+collapsible evidence drill-downs with inline-SVG bar charts. Paused/unreachable projects render an honest degraded
 state, not misleading empties.
 
 Every heuristic is grounded in `docs/heuristics.md` (thresholds cite Supabase/
@@ -728,7 +728,7 @@ Structured logs go to **stderr** (stdout is reserved for report/JSON output, so
 A **multi-project sweep** (`full --profile` / `full --all` / multiple
 `--db-url` / multiple `--ref`) quiets routine per-plane INFO by default so the
 live progress bar stays readable - each project leaves one summary line (`ok -
-N findings (3.1s, 19 trend panels, 2 notes)`) and only WARN/ERROR interrupt it.
+N findings (3.1s, 19 trend pts, 2 notes)`) and only WARN/ERROR interrupt it.
 A single bare `--db-url` keeps the normal per-plane INFO stream. Set Set
 `PG_ANALYSER_LOG_LEVEL=info` (or `debug`) to restore the full per-plane stream during
 a sweep.

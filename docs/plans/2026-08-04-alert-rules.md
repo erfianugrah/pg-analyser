@@ -1,6 +1,6 @@
 # Prometheus alerting-rule pack - implementation plan
 
-**Status (stocktake 2026-11-30T17:24Z): Tasks 1-8 SHIPPED.** `src/alerts.ts` + `docs/alerts.md` (first commits
+**Status (stocktake 2026-11-30T18:01Z): Tasks 1-8 SHIPPED.** `src/alerts.ts` + `docs/alerts.md` (first commits
 0465679, 7295975; later 2afdfb6, 1c2a96d). `bun run check:alerts` and
 `acceptance/b1-alert-exprs` pass. The completed checkboxes were ticked in this
 pass; the code, its tests and docs/alerts.md are the record.
