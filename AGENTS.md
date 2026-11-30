@@ -33,6 +33,7 @@ enumerates + serves API/metrics; matched projects upgrade to superuser SQL).
 | `bun run src/index.ts full --ref <ref>` | analyze + report + pdf |
 | `bun run src/index.ts full --ref <r1>,<r2> ...` / `--ref-file <f>` | audit a subset of projects -> combined org/project index (PAT-only). `--ref` repeatable + comma/space lists; `--ref-file` reads a .txt/.csv (ref-shaped tokens only) |
 | `bun run src/index.ts full --all [--org <organization_id>]` | audit every project -> `index.html`. Projects whose ref matches a connstring (`--db-config` / `--db-url` / `PG_ANALYSER_DB_URL` / auto-loaded `pg-analyser.databases.json`) are AUTO-UPGRADED to the superuser SQL tier (PAT still serves API planes + metrics) - the maximal-coverage fleet command: `full --all --db-config <json> [--amcheck]` |
+| `bun run src/index.ts alerts-init [--ref <ref>] [--dir <d>]` | generate the Prometheus alert pack; no PAT or database required |
 | `bun run src/index.ts full --profile <file.json>` | no-PAT sweep: force-no-PAT + per-region Grafana + target DBs, all in one gitignored JSON -> per-DB reports + index. REPEATABLE: chain `--profile a.json --profile b.json` into ONE combined index, each DB keeping its own mode (PAT vs no-PAT) + Grafana + trend window |
 | `bun run src/index.ts full --db-url <connstr>` | superuser SQL tier (augments the PAT, or SOLE source in no-PAT mode); repeatable / `--db-config <file>` for a multi-DB sweep |
 | `bun run src/index.ts analyze --ref <ref> --db-url <c> --amcheck[ heap]` | opt-in data-integrity: `bt_index_check` on app B-tree indexes (light); `heap` adds `verify_heapam` (heavy). Superuser + amcheck-installed only; never CREATEs the extension |
@@ -313,11 +314,12 @@ src/
                  pgssSchema probe + withPgssSchema rewrite (self-hosted pgss
                  lives in `public`, not `extensions` - without the probe every
                  pgss plane silently empties via safe()'s expected-absence). Wraparound forensics (2026-08) adds FOUR holder
-                 planes: databaseFreezeAge (datfrozenxid + remaining XIDs vs 2^31
-                 replicationSlots, preparedXacts (2PC xid horizon), xminHolders
-                 (pg_stat_activity backends; pg_stat_activity's own permissions
-                 govern query visibility, not SQL-side masking), replicationXmin
-                 (standby hot_standby_feedback). databaseFreezeAge is separate.
+                 planes: replicationSlots, preparedXacts (2PC xid horizon),
+                 xminHolders (pg_stat_activity backends; pg_stat_activity's own
+                 permissions govern query visibility, not SQL-side masking),
+                 replicationXmin (standby hot_standby_feedback).
+                 databaseFreezeAge is separate and uses XID_CEILING =
+                 2^31 - 1,000,000 (2146483648), not 2^31.
                  antiWraparoundVacuums records mitigation already in flight.
                  Also freezeLog (pg_read_file server-log warnings, freezelog.ts).
                  All are READ-ONLY SELECT queries. Remediation mentions DROP
@@ -356,8 +358,8 @@ src/
                  the FULL scrape; curate() is test-only, and the HTML shows
                  only endpoint availability + parsed sample count)
   collect.ts     orchestrate all planes -> validated Analysis (per-source errors
-                 captured); captures the COMPLETE metrics corpus (334 in the
-                 2026-11-30 live capture
+                 captured); captures the COMPLETE metrics corpus (334 TYPE lines
+                 (298 unique families) in the 2026-11-30 live capture
                  families, no curation) - the corpus is the product. Short-
                  circuits DB-dependent planes for a non-serving project: a PAT-
                  mode project whose status != ACTIVE_HEALTHY (paused/INACTIVE/
@@ -370,7 +372,9 @@ src/
                  of ~24 per-plane warns (and dropping a ~16s run to ~2s). Static
                  platform-metadata planes (disk/pgConfig/pooler/backups/
                  authConfig/network-restrictions/functions/advisors/apiCounts)
-                 still run - they work on a paused project. No-PAT superuser mode
+                 still run - they work on a paused project. functionStats is
+                 currently ungated and fans out per deployed function on a paused
+                 project (carded fix). No-PAT superuser mode
                  keeps dbServing true (the --db-url points at a live DB). Also
                  fetches diskAutoscale (grow-only policy) + resolves the org
                  `instances.disk_modifications` entitlement (organizations() ->
@@ -527,12 +531,12 @@ src/
   overlay.ts     ref-keyed review overlay (hide drill sections + append markdown
                  notes), loaded with loadBrand-style precedence (--overlay >
                  PG_ANALYSER_OVERLAY > ./pg-analyser.overlays/<ref>.json >
-                 ~/.pg-analyser/overlays/<ref>.json > empty) and merged at render
+                 ./sbperf.overlays/<ref>.json > ~/.pg-analyser/overlays/<ref>.json >
+                 ~/.sbperf/overlays/<ref>.json > empty) and merged at render
                  time via the drill() choke-point. Presentation-only: never
                  touches analysis.json or the narrate input. Hideable ids are
                  the HIDEABLE_SECTIONS allowlist, not every drill() id.
-                 Discovery also falls back through ./sbperf.overlays/<ref>.json
-                 and ~/.sbperf/overlays/<ref>.json. Overlays gitignored (keep
+                 Overlays gitignored (keep
                  .example).
   report/pdf     HTML -> PDF via headless Chromium --print-to-pdf (no Playwright
                  dep; system Chrome discovered on PATH or PG_ANALYSER_CHROME).
@@ -584,7 +588,7 @@ src/
                  over 6 h splits; newest 8 kept) - one from-to span had
                  claimed seven months off 74 MB of rotated files on a
                  project that restarted inside that span. Input: collect.ts reads
-                 every UNCOMPRESSED log file newest-first in 16 MB windows
+                 up to the newest 10 uncompressed log-directory entries newest-first in 16 MB windows
                  through logGrepQuery (filtered server-side, so only stop/start/
                  checkpoint lines cross the wire), up to 256 MB (~78 h at a
                  measured 3.29 MB/h); falls back to the lock-wave tails. .gz
@@ -632,10 +636,12 @@ src/
   alerts.ts      Prometheus alerting rules generated from the SAME catalogue that
                  ranks findings. A finding earns a rule only if its signal is
                  already a buildPanels() panel AND its threshold survives a
-                 PromQL range window; everything else is in EXCLUSIONS /
-                 PLANE_EXCLUSIONS with the failing clause named, and
-                 unclassifiedHeuristics() must stay empty. Pure - the file
-                 writing lives in index.ts doAlertsInit. Docs: docs/alerts.md
+                 PromQL range window; every non-alerted heuristic needs a
+                 per-id EXCLUSIONS entry so unclassifiedHeuristics() stays
+                 empty. PLANE_EXCLUSIONS documents the plane-level reason but
+                 does not replace that entry. File writing lives in
+                 index.ts doAlertsInit and scraper.ts writeScraper.
+                 Docs: docs/alerts.md
   importtrends.ts vendor-neutral trend import: parse external CSV (wide: time +
                  series columns, "Title [unit]" headers) / JSON (TrendSeries[] or
                  {t,v}/[t,v] points; ISO or epoch s/ms) -> merge into
@@ -1097,14 +1103,14 @@ PG17 project):
   not a Supabase plan add-on. Regression test covers the wording and the
   PostgreSQL continuous-archiving doc link (6af5676).
 - Alert metric confirmation: the 2026-11-30 live
-  scrape returned 334 families. Five CORPUS_GAPS entries were promoted; six
+  scrape returned 334 TYPE lines (298 unique families). Five CORPUS_GAPS entries were promoted; six
   remain for optional PSI, synthetic `up` and CloudWatch. The committed
   fixture is a full anonymised capture. Management API api-keys needs
   `?reveal=true`; use the `monitoring_metrics` secret for basic-auth metrics
   collection, not the default masked value. Runtime management, transport and
   scrape-init share `apiKeysPath()` + `metricsSecretKey()` (monitoring_metrics
   preferred, service_role fallback); live DirectTransport.metrics returned 200
-  with 334 families (e9371b1).
+  with 334 TYPE lines (298 unique families) (e9371b1).
 - Metrics secret on disk: analyze/full/snapshot cache it in memory only;
   scrape-init writes it into generated prometheus.yml. Root .gitignore covers
   both /scraper/ and the default /scraper-live/ (d2fb0af), verified with
@@ -1118,7 +1124,7 @@ PG17 project):
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
 - Metrics endpoint is essentially node_exporter + postgres_exporter + pgbouncer
-  + supavisor + gotrue + realtime + postgREST + db_sql, 334 families in the
+  + supavisor + gotrue + realtime + postgREST + db_sql, 334 TYPE lines / 298 unique families in the
   2026-11-30 live capture / ~850
   samples on a real project. `collect` captures ALL of it (no curation) into
   analysis.json + the SQLite store - the complete corpus is the product. The

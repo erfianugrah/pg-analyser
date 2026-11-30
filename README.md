@@ -236,17 +236,17 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
 - **Inventory** - edge functions (with per-function invocation stats: request
   volume, 5xx rate, execution time), storage buckets + object usage
 - **Infra metrics** - the COMPLETE scrape (node_exporter + postgres_exporter +
-  pgbouncer + supavisor + gotrue + realtime + postgREST, 334 families in the 2026-11-30 live capture) captured
+  pgbouncer + supavisor + gotrue + realtime + postgREST, 334 TYPE lines / 298 unique families in the 2026-11-30 live capture) captured
   in full to `analysis.json`; no curation. The HTML report shows endpoint
   availability and the number of parsed metric samples, not a curated metric slice.
   The whole corpus is in the data + the history store. 30-day
   trends accumulate via `snapshot` (see below)
 
 Reports are structured as a pyramid: a ranked **findings summary** (Performance /
-Security / Capacity) with a severity bar up top, a **"what's looking good"** pass
-(confirmed-healthy checks, only asserted when actually measured), then
-infrastructure, then collapsible evidence drill-downs with inline-SVG bar charts
-on the query outliers. Paused/unreachable projects render an honest degraded
+Security / Capacity) with a severity bar up top, a **Resource snapshot**, a
+**Healthy** pass (confirmed-healthy checks, only asserted when actually
+measured), findings, collapsible evidence drill-downs with inline-SVG bar
+charts, then capabilities, infrastructure and PG tuning params. Paused/unreachable projects render an honest degraded
 state, not misleading empties.
 
 Every heuristic is grounded in `docs/heuristics.md` (thresholds cite Supabase/
@@ -577,8 +577,10 @@ commands) is documented in detail in
 
 Supabase serves the metrics endpoint but no in-product alerting. `alerts-init`
 emits the heuristics catalogue as a Prometheus alerting-rule pack - every
-expression is a trend-panel query and every number a `THRESHOLDS` constant, so a
-rule and the report card behind it cannot disagree:
+expression is a trend-panel query and every catalogue threshold comes from
+`THRESHOLDS`, so a rule and the report card behind it cannot disagree. Alert-only
+edge cases such as OOM's literal nonzero rate and `scrape_down` are spelled out
+in the rule table:
 
 ```bash
 bun run src/index.ts alerts-init --ref <ref>   # writes alerts-pack/alerts.yml + EXCLUSIONS.md
@@ -723,10 +725,11 @@ Structured logs go to **stderr** (stdout is reserved for report/JSON output, so
   default is a compact pretty format.
 - `PG_ANALYSER_DEBUG=1` prints full error stack traces instead of a one-line message.
 
-A **multi-project sweep** (`full --profile` / `full --all` / `full --db-url`)
-quiets routine per-plane INFO by default so the live progress bar stays
-readable - each project leaves one summary line (`ok - N findings (3.1s, 19
-trend pts, 2 notes)`) and only WARN/ERROR interrupt it. Set
+A **multi-project sweep** (`full --profile` / `full --all` / multiple
+`--db-url` / multiple `--ref`) quiets routine per-plane INFO by default so the
+live progress bar stays readable - each project leaves one summary line (`ok -
+N findings (3.1s, 19 trend panels, 2 notes)`) and only WARN/ERROR interrupt it.
+A single bare `--db-url` keeps the normal per-plane INFO stream. Set Set
 `PG_ANALYSER_LOG_LEVEL=info` (or `debug`) to restore the full per-plane stream during
 a sweep.
 
@@ -775,7 +778,7 @@ silent drift in two layers:
    warning that upstream is mid-change. Emitted as a GitHub Actions `::warning::`
    annotation; never fails the build on its own.
 
-CI runs it on every push and weekly.
+CI runs it on pushes to main, pull requests and weekly.
 
 ```bash
 bun run check:api                    # live check + cross-check

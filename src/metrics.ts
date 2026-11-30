@@ -52,7 +52,7 @@ function parseLabels(s: string): Record<string, string> {
 }
 
 /**
- * DISPLAY-ONLY curation. `collect` captures the FULL scrape (334 families in the 2026-11-30 live capture)
+ * DISPLAY-ONLY curation. `collect` captures the FULL scrape (334 TYPE lines / 298 unique families in the 2026-11-30 live capture)
  * into analysis.json + the history store - nothing is dropped at collection.
  * This allowlist only picks the readable key point-in-time slice the HTML
  * report's metrics table shows (report/render metricsStatus); the full corpus is

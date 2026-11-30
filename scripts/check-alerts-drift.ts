@@ -9,7 +9,7 @@
  * covering the catalogue it claims to be derived from.
  *
  * CROSS-CHECK - metric-name confirmation against the full anonymised corpus
- * in test/fixtures/metrics-sample.txt (334 families, 2026-11-30). Names it
+ * in test/fixtures/metrics-sample.txt (334 TYPE lines / 298 unique families, 2026-11-30). Names it
  * confirms are green; the rest must carry a CORPUS_GAPS entry in src/alerts.ts
  * when another collector can supply them. A CORPUS_GAPS entry the corpus now
  * contains is stale and gets warned, so recapturing promotes entries instead
