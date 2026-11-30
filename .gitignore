@@ -57,8 +57,9 @@ sbperf.profile.json
 sbperf.*.profile.json
 sbperf.work.env
 
-# local scrape-init scratch stack (embeds a service_role credential)
+# local scrape-init scratch stacks (embed a metrics secret credential)
 /scraper/
+/scraper-live/
 
 # local alerts-init output (generated; no credential, just noise in the tree)
 /alerts-pack/
