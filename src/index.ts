@@ -92,7 +92,7 @@ Usage:
   pg-analyser full     --ref <ref> [--out <dir>]    analyze + report + pdf
   pg-analyser full     --ref <r1>,<r2> ...          audit several projects + combined index
   pg-analyser full     --ref-file <refs.txt|.csv>   ...refs from a file (one per line / CSV)
-  pg-analyser full     --all [--org <slug>]         audit every project + index.html
+  pg-analyser full     --all [--org <organization_id>]  audit every project + index.html
   pg-analyser full     --all --db-config <json>     ...and upgrade each matched project to superuser SQL (PAT + connstrings = full coverage)
   pg-analyser snapshot --ref <ref> [--store <db>]   collect + append to the history store
   pg-analyser diff     <oldDir> <newDir>            compare two analysis.json runs (findings delta + query regressions)
@@ -379,16 +379,17 @@ export function parseFlags(argv: string[]): Flags {
  * analysis and HTML report are already on disk, and `pg-analyser pdf <dir>`
  * can render the PDF later, so a sweep must not mark the database FAILED.
  */
-async function emitReport(
+export async function emitReport(
   analysis: Analysis,
   dir: string,
+  overlayFile?: string,
 ): Promise<{ high: number; med: number; low: number; pdfError?: string }> {
   await mkdir(dir, { recursive: true });
   await Bun.write(join(dir, "analysis.json"), JSON.stringify(analysis, null, 2));
   // Join with the history store so combined reports get the Resource snapshot
   // sparklines too (analysis.json is point-in-time; trends live in the store).
   if (await Bun.file(DEFAULT_STORE).exists()) fillTrendsFromStore(analysis, DEFAULT_STORE);
-  const overlay = await loadOverlay({ ref: analysis.meta.ref });
+  const overlay = await loadOverlay({ ref: analysis.meta.ref, file: overlayFile });
   const html = render(analysis, { brand: activeBrand, overlay });
   await Bun.write(join(dir, "report.html"), html);
   let pdfError: string | undefined;
@@ -423,6 +424,7 @@ async function doAllDbs(
   interval?: string,
   syncCheck?: boolean,
   amcheck?: boolean | "heap",
+  overlayFile?: string,
 ): Promise<void> {
   const transport = resolveTransport();
   // Per-target effective mode: a no-PAT profile's DBs always get a null
@@ -476,7 +478,11 @@ async function doAllDbs(
       while (usedDirs.has(projDir))
         projDir = `${slugify(projName) || t.ref}-${t.ref.slice(0, 8)}-${date}`;
       usedDirs.add(projDir);
-      const { pdfError, ...counts } = await emitReport(analysis, join(outBase, projDir));
+      const { pdfError, ...counts } = await emitReport(
+        analysis,
+        join(outBase, projDir),
+        overlayFile,
+      );
       // Extract txid headroom: from the database row if present, else from the trend.
       let txidRemaining: number | undefined;
       let txidEtaDays: number | undefined;
@@ -698,6 +704,7 @@ async function doAll(
   // the PAT read-only SQL tier. This is the PAT + json maximal-coverage sweep.
   dbUrlByRef?: Map<string, string>,
   amcheck?: boolean | "heap",
+  overlayFile?: string,
 ): Promise<void> {
   const cfg = noPatForced() ? null : loadConfigOptional();
   if (!cfg)
@@ -784,7 +791,11 @@ async function doAll(
           amcheck: runner ? amcheck : undefined,
           region: dbUrl ? (regionFromConnstring(dbUrl) ?? undefined) : undefined,
         }).finally(() => runner?.close());
-        const { pdfError, ...counts } = await emitReport(analysis, join(outBase, orgDir, projDir));
+        const { pdfError, ...counts } = await emitReport(
+          analysis,
+          join(outBase, orgDir, projDir),
+          overlayFile,
+        );
         // Extract txid headroom for the fleet index column.
         let txidRemaining: number | undefined;
         let txidEtaDays: number | undefined;
@@ -1746,6 +1757,7 @@ async function main(): Promise<void> {
             undefined,
             dbUrlByRef.size ? dbUrlByRef : undefined,
             flags.amcheck,
+            flags.overlay,
           );
           break;
         }
@@ -1761,6 +1773,7 @@ async function main(): Promise<void> {
             flags.interval,
             !flags.noSyncCheck,
             flags.amcheck,
+            flags.overlay,
           );
           break;
         }
@@ -1775,6 +1788,9 @@ async function main(): Promise<void> {
             flags.interval,
             !flags.noSyncCheck,
             new Set(flags.refs),
+            undefined,
+            undefined,
+            flags.overlay,
           );
           break;
         }

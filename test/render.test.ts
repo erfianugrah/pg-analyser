@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { sweepOutcome } from "../src/index.ts";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { emitReport, sweepOutcome } from "../src/index.ts";
 import type { Overlay } from "../src/overlay.ts";
 import { contentsPages, fillContentsPages } from "../src/report/pdfpages.ts";
 import {
@@ -279,6 +282,14 @@ describe("render", () => {
     expect(html2).toContain("1 bucket");
     expect(html2).toContain("42 users");
     expect(html2).toContain("5 MFA-enrolled");
+  });
+
+  test("metrics status counts parsed samples, not distinct family names", () => {
+    const a = fixture();
+    a.metrics.samples.push({ name: "node_load1", labels: { cpu: "0" }, value: 0.43 });
+    const html = render(a);
+    expect(html).toContain("2 metric samples captured this run");
+    expect(html).not.toContain("2 metric families captured this run");
   });
 
   test("emits the always-on section headings", () => {
@@ -960,6 +971,15 @@ describe("render", () => {
 });
 
 describe("render overlay", () => {
+  test("emitReport honors an explicit overlay file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pg-analyser-emit-"));
+    const overlayPath = join(dir, "overlay.json");
+    await Bun.write(overlayPath, JSON.stringify({ hide: ["outliers"] }));
+    await emitReport(fixture(), join(dir, "report"), overlayPath);
+    const html = await Bun.file(join(dir, "report", "report.html")).text();
+    expect(html).not.toContain('id="outliers"');
+  });
+
   test("overlay hides a section", () => {
     const base = render(fixture());
     expect(base).toContain('id="outliers"');

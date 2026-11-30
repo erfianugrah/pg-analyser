@@ -9,14 +9,23 @@ import { parseFlags } from "../src/index.ts";
 // hermetic (no PAT, no network).
 const ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 
-function run(args: string[]): { code: number; stderr: string } {
+function run(args: string[]): { code: number; stderr: string; stdout: string } {
   const p = Bun.spawnSync(["bun", "run", ENTRY, ...args], {
     stderr: "pipe",
     stdout: "pipe",
     env: { ...process.env, SUPABASE_ACCESS_TOKEN: "" },
   });
-  return { code: p.exitCode ?? -1, stderr: p.stderr.toString() };
+  return { code: p.exitCode ?? -1, stderr: p.stderr.toString(), stdout: p.stdout.toString() };
 }
+
+describe("CLI help", () => {
+  test("--org names the organization_id accepted by the filter", () => {
+    const { code, stdout } = run(["--help"]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("--org <organization_id>");
+    expect(stdout).not.toContain("--org <slug>");
+  });
+});
 
 describe("flag value guard", () => {
   test("--db-config followed by another flag errors clearly (the reported bug)", () => {

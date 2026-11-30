@@ -339,7 +339,7 @@ function metricsStatus(a: Analysis): string {
   if (!a.metrics.available)
     return `<p class="empty warn-text">Metrics endpoint not reachable at collection (see notes). <a href="${METRICS_GUIDE}">How to enable and scrape it &#8599;</a></p>`;
   const n = a.metrics.samples.length;
-  return `<p class=note>Endpoint reachable - ${n} metric families captured this run (full point-in-time corpus in analysis.json). A single scrape is not a trend; stand up Prometheus/Grafana for history. <a href="${METRICS_GUIDE}">Supabase metrics guide &#8599;</a></p>`;
+  return `<p class=note>Endpoint reachable - ${n} metric samples captured this run (full point-in-time corpus in analysis.json). A single scrape is not a trend; stand up Prometheus/Grafana for history. <a href="${METRICS_GUIDE}">Supabase metrics guide &#8599;</a></p>`;
 }
 
 /**
