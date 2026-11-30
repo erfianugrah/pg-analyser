@@ -767,7 +767,9 @@ Grafana trends spanning three compute resizes; each shape re-run on
   any `pgrst_source` statement; on PG17 with pg_stat_statements the old
   predicate returned only the plain SELECT and the new one both. The
   top-query card's percentage is over that app set, so its title now says
-  "of app query time", not "of total database time".
+  "of app query time", not "of total database time". `RPC_FN_SQL` is exported
+  and anchored through `) pgrst_call`, including nested arguments; tests use
+  the shipped constant rather than a second unanchored regex (b0ccc4b).
 - **A trigger function cannot be called over RPC.** PG17: `select f()` on a
   `returns trigger` function raises "trigger functions can only be called as
   triggers" (in FROM: "unsupported return type trigger"), yet anon holds
