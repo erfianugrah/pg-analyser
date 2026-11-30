@@ -1103,6 +1103,11 @@ PG17 project):
   scrape-init share `apiKeysPath()` + `metricsSecretKey()` (monitoring_metrics
   preferred, service_role fallback); live DirectTransport.metrics returned 200
   with 334 families (e9371b1).
+- Metrics secret on disk: analyze/full/snapshot cache it in memory only;
+  scrape-init writes it into generated prometheus.yml. Root .gitignore covers
+  both /scraper/ and the default /scraper-live/ (d2fb0af), verified with
+  `git check-ignore scraper-live/prometheus.yml`; the pre-existing local
+  scraper/prometheus.yml is untracked.
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.
