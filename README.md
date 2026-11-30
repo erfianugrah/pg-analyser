@@ -303,8 +303,10 @@ Either:
   `~/.supabase/access-token` automatically when the env var is unset.
 
 (Resolution order: env var first, then the CLI token.) The per-project
-service_role key used for the metrics endpoint is auto-fetched via the
-Management API per run and never written to disk.
+metrics secret (`monitoring_metrics`, with legacy `service_role` fallback) is
+auto-fetched with `reveal=true`. Analyze/full/snapshot cache it in memory only;
+`scrape-init` writes it into the generated `prometheus.yml`, whose default
+directory is gitignored.
 
 ### Superuser SQL (your own projects): `--db-url`
 

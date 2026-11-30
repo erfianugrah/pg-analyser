@@ -41,7 +41,7 @@ enumerates + serves API/metrics; matched projects upgrade to superuser SQL).
 | `bun run src/index.ts scrape-init --ref <ref>` | write the (alternate) Prometheus+Grafana stack |
 | `bun run check` | biome format + lint (write) |
 | `bun run typecheck` | `tsc --noEmit` |
-| `bun run check:alerts` | assert every heuristic is alerted-or-excluded, and every alert metric is corpus-confirmed or declared |
+| `bun run check:alerts` | advisory warning unless PG_ANALYSER_ALERTS_STRICT=1: every heuristic alerted-or-excluded, every alert metric corpus-confirmed or declared |
 | `bun run check:api` | assert endpoints still exist in the upstream OpenAPI spec |
 | `bun run check:inspect` | warn when upstream CLI inspect SQL drifts from our derived baseline |
 | `bun run check:lints` | warn when splinter lints drift from the src/lints.ts fix catalog |
@@ -56,8 +56,10 @@ PDF needs a system Chrome/Chromium on PATH (`chromium`, `google-chrome`, ...), a
 
 Set `SUPABASE_ACCESS_TOKEN` (Personal Access Token), or run `supabase login` and
 pg-analyser reads `~/.supabase/access-token` automatically. Hits `api.supabase.com`
-and the `<ref>.supabase.co` metrics endpoint (service_role auto-fetched per run
-via the Management API, never stored). The `Transport` interface exists mainly
+and the `<ref>.supabase.co` metrics endpoint (the monitoring_metrics secret,
+with service_role fallback, auto-fetched with reveal=true and cached in memory;
+scrape-init is the exception and writes it into its generated, gitignored
+prometheus.yml). The `Transport` interface exists mainly
 so tests can inject a fake; there is one impl (`DirectTransport`).
 
 **No-PAT mode** (`collect(ref, null, ...)`): with NO PAT resolvable but a
@@ -77,11 +79,12 @@ of planes, so a superuser `--db-url` reaches that data directly):
 - **buckets** <- `storage.buckets` (`bucketList` query) - the same table the
   Storage API reads. Rendered, so no-PAT reports show the bucket inventory.
 - **pgConfig** <- `pg_settings` (the GUC superset we already collect;
-  `/config/database/postgres` is a subset). analysis.json only - the report's
-  "PG tuning params" section already renders `pgSettings`, so no separate UI.
+  `/config/database/postgres` is a subset). The report's "PG tuning params"
+  section and findings (including statement_timeout_burst) read it.
   The `pgSettings` allowlist also feeds the static GUC-tuning findings
   (`configTuningFindings`): work_mem blast radius, maintenance_work_mem,
-  checkpoint_completion_target and track_io_timing off. Unbounded
+  checkpoint_completion_target, track_io_timing off and autovacuum freeze
+  tuning. Unbounded
   statement/idle-in-transaction timeouts are handled in deriveFindings(), not
   configTuningFindings(). maintenance_work_mem is
   RAM-RELATIVE (Supabase tier-scales it, so a small value on a small instance
@@ -241,6 +244,8 @@ src/
                  (pg_cron/storage/auth on a DB that lacks it) is logged as a
                  debug "plane absent", not a warn, and records NO collection
                  note for that expected absence.
+  apikeys.ts     apiKeysPath (reveal=true) + metricsSecretKey (monitoring_metrics
+                 preferred, service_role fallback) shared by transport + scraper
   transport.ts   Transport interface + DirectTransport (auth + retry). fetchRetry
                  times out EACH attempt via AbortSignal.timeout:
                  PG_ANALYSER_HTTP_TIMEOUT_MS, default 120000, 0 disables (Bun's
@@ -309,9 +314,11 @@ src/
                  lives in `public`, not `extensions` - without the probe every
                  pgss plane silently empties via safe()'s expected-absence). Wraparound forensics (2026-08) adds FOUR holder
                  planes: databaseFreezeAge (datfrozenxid + remaining XIDs vs 2^31
-                 ceiling), preparedXacts (2PC xid horizon), xminHolders
-                 (pg_stat_activity backends, masking state/backend_type/query per
-                 read-only tier), replicationXmin (standby hot_standby_feedback).
+                 replicationSlots, preparedXacts (2PC xid horizon), xminHolders
+                 (pg_stat_activity backends; pg_stat_activity's own permissions
+                 govern query visibility, not SQL-side masking), replicationXmin
+                 (standby hot_standby_feedback). databaseFreezeAge is separate.
+                 antiWraparoundVacuums records mitigation already in flight.
                  Also freezeLog (pg_read_file server-log warnings, freezelog.ts).
                  All are READ-ONLY SELECT queries. Remediation mentions DROP
                  REPLICATION SLOT, ROLLBACK PREPARED, pg_terminate_backend for
@@ -355,7 +362,7 @@ src/
                  circuits DB-dependent planes for a non-serving project: a PAT-
                  mode project whose status != ACTIVE_HEALTHY (paused/INACTIVE/
                  coming-up) has no live DB or metrics endpoint, so every SQL
-                 query 544s (connection timeout) and metrics has no service_role.
+                 query 544s (connection timeout) and no metrics secret key is fetched.
                  dbServing (`!project || status==="ACTIVE_HEALTHY"`) gates all
                  SQL, the metrics scrape, and the five Management planes that
                  proxy live services (health/diskUtil/upgrade/sslEnforcement/
@@ -446,7 +453,8 @@ src/
                  public_schema_create, top_query_db_time (the single statement
                  with the largest share of total exec time - wires the dead
                  topQueryDbTimePct threshold; attribution/low by default, med
-                 when the dominant query also has real per-call cost),
+                 on real per-call cost OR on share >=3x the threshold plus
+                 >=600s total time),
                  query_disk_reads_high (per-query cache-miss - the complement to
                  the global cache-hit ratio), public_bucket (public storage
                  bucket, Security awareness), unlogged_table (durability),
@@ -553,7 +561,9 @@ src/
                  connections, roles, trends. Index/RLS/dead-tuple/write-profile
                  rows are scoped app-only (appRows / schema-prefix) - see the
                  Conventions note on app scoping; the collected report
-                 evidence is also app-scoped for the main table/index queries.
+                 evidence uses per-query scoping: the main index/IO queries
+                 exclude managed schemas, while biggestTables, bloat, traffic
+                 and RLS drill-downs can include them.
   sync.ts        on-by-default soft-fail upstream sync check -> analysis.sync:
                  catalog vintage/age + vendored splinter.sql vs upstream hash;
                  logged and persisted, deliberately not rendered in the report.
@@ -722,11 +732,12 @@ src/
   `multiple_permissive_policies`, `extension_in_public`,
   `auth_db_connections_absolute`) have NO pg-analyser finding, so nothing to dedup;
   `rls_col_unindexed` is pg-analyser-original (no advisor equivalent).
-- **The narrate digest is app-scoped, and the main report evidence queries use
-  the same scope.** buildNarrativeInput scopes index/RLS/dead-tuple/write-profile
-  evidence to application schemas. The main table/index diagnostic SQL also
-  excludes managed schemas, so the report does not render every schema either.
-  The digest is the input to a RECOMMENDATION layer - feeding it managed-table
+- **App scoping is per query and per narrate field, not universal.**
+  buildNarrativeInput scopes index/RLS/dead-tuple/write-profile evidence to
+  application schemas, but biggestTables and bloat are unfiltered. The report's
+  main index/IO queries exclude managed schemas, while biggestTables, bloat,
+  traffic and RLS drill-downs can include them. The digest is the input to a
+  RECOMMENDATION layer - feeding it managed-table
   internals invites the model to turn platform-internal state into a fake
   action item ("vacuum your refresh_tokens table") the user can't act on. If
   narrate ever becomes observability-description rather than advice, revisit
@@ -870,7 +881,8 @@ of findings vs analysis.json and of advice vs the docs):
   dropped. projectDataDisk now fits used BYTES over the whole window
   (`sizeInForce`, last size at/before each point) instead of segmenting at
   the last resize; segmenting had blanked a valid ~27-day projection when the
-  resize was a day before the end. Only the "Disk stable" % reads post-resize.
+  resize was a day before the end. "Disk stable" uses the final usedPct and
+  the full (or post-drop) span; it does not segment at a resize.
 - **`supabase postgres-config update` restarts only for "Restart: Yes"
   parameters.** The custom-config docs: "By default, CLI v2 (>= 2.0.0) checks
   the parameter's context and requests the correct action (reload or
@@ -1087,7 +1099,10 @@ PG17 project):
   remain for optional PSI, synthetic `up` and CloudWatch. The committed
   fixture is a full anonymised capture. Management API api-keys needs
   `?reveal=true`; use the `monitoring_metrics` secret for basic-auth metrics
-  collection, not the default masked value (c86079a).
+  collection, not the default masked value. Runtime management, transport and
+  scrape-init share `apiKeysPath()` + `metricsSecretKey()` (monitoring_metrics
+  preferred, service_role fallback); live DirectTransport.metrics returned 200
+  with 334 families (e9371b1).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.

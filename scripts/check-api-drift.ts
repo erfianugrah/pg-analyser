@@ -86,7 +86,7 @@ const ENDPOINTS: ReadonlyArray<{ method: string; path: string; used: string }> =
     path: "/v1/projects/{ref}/analytics/endpoints/functions.combined-stats",
     used: "per-function invocation stats",
   },
-  { method: "get", path: "/v1/projects/{ref}/api-keys", used: "service_role for metrics" },
+  { method: "get", path: "/v1/projects/{ref}/api-keys", used: "monitoring_metrics secret (service_role fallback) for metrics" },
 ];
 
 type Spec = { info?: { version?: string }; paths?: Record<string, Record<string, unknown>> };
