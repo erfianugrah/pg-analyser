@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { apiKeysPath } from "./apikeys.ts";
 import * as S from "./schemas.ts";
 import type { Transport } from "./transport.ts";
 
@@ -124,7 +125,7 @@ export class Management {
 
   /** Project API keys (anon / service_role / ...). */
   async apiKeys(ref: string): Promise<Array<{ name: string; api_key: string }>> {
-    return (await this.#json(`/v1/projects/${ref}/api-keys`)) as Array<{
+    return (await this.#json(apiKeysPath(ref))) as Array<{
       name: string;
       api_key: string;
     }>;

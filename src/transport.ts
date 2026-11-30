@@ -1,3 +1,4 @@
+import { apiKeysPath, metricsSecretKey } from "./apikeys.ts";
 import type { Config } from "./config.ts";
 
 /**
@@ -143,11 +144,11 @@ class DirectTransport implements Transport {
   async #serviceRole(ref: string): Promise<string> {
     const cached = this.#serviceRoleCache.get(ref);
     if (cached) return cached;
-    const res = await this.mgmt(`/v1/projects/${ref}/api-keys`);
+    const res = await this.mgmt(apiKeysPath(ref));
     if (!res.ok) throw new Error(`fetch api-keys failed: ${res.status} ${await res.text()}`);
     const keys = (await res.json()) as Array<{ name: string; api_key: string }>;
-    const sr = keys.find((k) => k.name === "service_role")?.api_key;
-    if (!sr) throw new Error(`no service_role key for project ${ref}`);
+    const sr = metricsSecretKey(keys);
+    if (!sr) throw new Error(`no metrics secret key for project ${ref}`);
     this.#serviceRoleCache.set(ref, sr);
     return sr;
   }

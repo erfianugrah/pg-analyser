@@ -51,11 +51,29 @@ describe("DirectTransport", () => {
 
     const apiKeyCalls = calls.filter((c) => c.url.includes("/api-keys"));
     expect(apiKeyCalls).toHaveLength(1); // cached across the two metrics calls
+    expect(apiKeyCalls[0]?.url).toContain("reveal=true");
 
     const metricsCall = calls.find((c) => c.url.includes("/customer/v1/privileged/metrics"));
     expect(metricsCall?.url).toBe("https://myref.supabase.co/customer/v1/privileged/metrics");
     const auth = (metricsCall?.init?.headers as Record<string, string>).Authorization;
     expect(auth).toBe(`Basic ${Buffer.from("service_role:srk_123").toString("base64")}`);
+  });
+
+  test("metrics prefers the dedicated monitoring_metrics secret", async () => {
+    mockFetch((url) => {
+      if (url.includes("/api-keys")) {
+        return jsonResponse([
+          { name: "service_role", api_key: "legacy_key" },
+          { name: "monitoring_metrics", api_key: "metrics_key" },
+        ]);
+      }
+      return textResponse("# prometheus");
+    });
+    const t = makeTransport({ accessToken: "sbp_x", tokenSource: "env" });
+    await t.metrics("myref");
+    const metricsCall = calls.find((c) => c.url.includes("/customer/v1/privileged/metrics"));
+    const auth = (metricsCall?.init?.headers as Record<string, string>).Authorization;
+    expect(auth).toBe(`Basic ${Buffer.from("service_role:metrics_key").toString("base64")}`);
   });
 });
 

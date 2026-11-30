@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { buildAlertRules, renderAlertsYaml } from "./alerts.ts";
+import { metricsSecretKey } from "./apikeys.ts";
 import type { Config } from "./config.ts";
 import { Management } from "./management.ts";
 import { buildPanels } from "./prometheus.ts";
@@ -122,11 +123,11 @@ providers:
 type ScrapeJob = { scheme: string; metricsPath: string; target: string; authBlock: string };
 
 async function buildScrapeJob(ref: string, config: Config): Promise<ScrapeJob> {
-  // Fetch the service_role key to embed as the basic-auth password.
+  // Fetch the metrics secret to embed as the basic-auth password.
   const m = new Management(makeTransport(config));
   const keys = await m.apiKeys(ref);
-  const sr = keys.find((k) => k.name === "service_role")?.api_key;
-  if (!sr) throw new Error(`no service_role key for ${ref}`);
+  const sr = metricsSecretKey(keys);
+  if (!sr) throw new Error(`no metrics secret key for ${ref}`);
   return {
     scheme: "https",
     metricsPath: "/customer/v1/privileged/metrics",

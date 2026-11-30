@@ -22,14 +22,18 @@ describe("writeScraper", () => {
     globalThis.fetch = realFetch;
   });
 
-  test("emits a full stack embedding service_role as basic_auth", async () => {
-    globalThis.fetch = (() =>
-      Promise.resolve(
+  test("emits a full stack embedding the dedicated metrics secret as basic_auth", async () => {
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input.toString();
+      expect(url).toContain("api-keys?reveal=true");
+      return Promise.resolve(
         jsonResponse([
           { name: "anon", api_key: "anon_k" },
-          { name: "service_role", api_key: "srk_secret" },
+          { name: "service_role", api_key: "legacy_secret" },
+          { name: "monitoring_metrics", api_key: "metrics_secret" },
         ]),
-      )) as unknown as typeof fetch;
+      );
+    }) as unknown as typeof fetch;
 
     const dir = await tmp();
     await writeScraper("myref", { accessToken: "sbp_x", tokenSource: "env" }, dir);
@@ -37,7 +41,7 @@ describe("writeScraper", () => {
     const prom = await readFile(join(dir, "prometheus.yml"), "utf8");
     expect(prom).toContain("metrics_path: /customer/v1/privileged/metrics");
     expect(prom).toContain("username: service_role");
-    expect(prom).toContain("password: srk_secret");
+    expect(prom).toContain("password: metrics_secret");
     expect(prom).toContain("targets: ['myref.supabase.co']");
 
     expect(existsSync(join(dir, "compose.yml"))).toBe(true);
