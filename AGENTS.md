@@ -90,7 +90,8 @@ of planes, so a superuser `--db-url` reaches that data directly):
 - **WAL directory size** <- `pg_ls_waldir()` (`walDirSize` query, SUPERUSER-
   gated like hbaRules - the PAT read-only user is denied it). WAL lives on the
   data volume, so this is provisioned disk not in pg_database_size; shown in the
-  infra section and feeds the disk over-provisioning true-footprint context.
+  infra section only. reclaimableDiskBytes deliberately excludes the pg_wal
+  directory from the disk over-provisioning true-footprint calculation.
 - **checksum failures** <- `pg_stat_database.checksum_failures` (`checksumFailures`
   query, BOTH modes, no extension). Nonzero = on-disk corruption caught by the
   checksum layer -> high finding `checksum_failure`. Rendered as a status row.
@@ -1075,6 +1076,11 @@ PG17 project):
   (`acceptance/live-splinter.ts`, wired into `bun run test:live`) and on the
   self-hosted memledger DB: 15 performance + 25 security advisors instead of
   the previous `role "anon" does not exist` collection failure (2026-11-30).
+- no-PAT PITR (work-pg-analyser#30): `pitr_absent` only fires when the
+  Management backups plane is absent, so its remediation is generic self-hosted
+  WAL archiving (archive_mode/archive_command/off-site WAL + restore drill),
+  not a Supabase plan add-on. Regression test covers the wording and the
+  PostgreSQL continuous-archiving doc link (6af5676).
 - Read-only SQL: `POST /v1/projects/:ref/database/query/read-only` runs as
   `supabase_read_only_user`; reaches `extensions.pg_stat_statements`, `pg_statio`,
   catalogs. No DB password needed.

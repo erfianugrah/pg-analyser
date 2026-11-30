@@ -1,6 +1,6 @@
 # Wraparound forensics - implementation plan
 
-**Status (stocktake 2026-10-01): SHIPPED.** Holder planes, absolute-headroom
+**Status (stocktake 2026-11-30T14:39Z): SHIPPED.** Holder planes, absolute-headroom
 severity, projection, freeze-log parsing and the report section landed in
 8aa8cc8, 4e52673, ceb9b4b; the `acceptance/a1`-`a9` contract passes. The
 checkboxes below were never ticked as work landed; the code and the acceptance

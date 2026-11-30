@@ -24,7 +24,7 @@ and [no-PAT](#no-pat-audit-by-connstring---no-pat----profile) sections below.
 | ------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Running from source | [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install \| bash`)                     | `bun: command not found` at the shell. Or use the compiled binary (below), which needs nothing.       |
 | Auth (PAT modes)    | A Supabase **Personal Access Token** - `SUPABASE_ACCESS_TOKEN`, or run `supabase login` | PAT-only commands exit with an actionable missing-PAT error (`no access token ...` or `no PAT and no --db-url ...`). No-PAT mode runs on a superuser `--db-url` instead. |
-| `pdf` / `full` only | A system **Chrome/Chromium** on PATH (or `PG_ANALYSER_CHROME=/path/to/chrome`)               | `pdf`/`full` exit with `no Chrome/Chromium found ...`. `analyze` and `report` (HTML) work without it. |
+| `pdf` / single-project `full` | A system **Chrome/Chromium** on PATH (or `PG_ANALYSER_CHROME=/path/to/chrome`) | `pdf` and single-project `full` exit with `no Chrome/Chromium found ...`. Multi-project sweeps warn `no PDF` and continue. `analyze` and `report` (HTML) work without it. |
 
 pg-analyser checks each of these and fails with an actionable message - it never
 silently produces a broken report.
@@ -37,7 +37,7 @@ cp .env.example .env          # add SUPABASE_ACCESS_TOKEN (or: supabase login)
 
 bun run src/index.ts full --ref <project-ref>
 # -> reports/<org>/<project>-<ts>/{analysis.json, report.html, report.pdf}
-#    (analyze/report need no browser; pdf/full need Chrome/Chromium)
+#    (analyze/report need no browser; pdf/single-project full need Chrome/Chromium)
 ```
 
 Your **project ref** is the 20-char id in the dashboard URL
@@ -238,7 +238,7 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
 - **Infra metrics** - the COMPLETE scrape (node_exporter + postgres_exporter +
   pgbouncer + supavisor + gotrue + realtime + postgREST, ~321 families) captured
   in full to `analysis.json`; no curation. The HTML report shows endpoint
-  availability and the number of captured families, not a curated metric slice.
+  availability and the number of parsed metric samples, not a curated metric slice.
   The whole corpus is in the data + the history store. 30-day
   trends accumulate via `snapshot` (see below)
 
@@ -804,8 +804,11 @@ See `AGENTS.md` for architecture and conventions.
 ln -s "$PWD/extensions/pg-analyser.pi.ts" ~/.pi/agent/extensions/pg-analyser.pi.ts   # then restart pi
 ```
 
-Actions: `analyze` / `full` (collect + render), `report` / `pdf` / `summary`
-(re-render), and the copy-paste narrate round-trip with **pi itself as the LLM** -
+Actions: `analyze` / `full` (collect + render), `snapshot` (append trends),
+`report` / `pdf` / `summary` (re-render), `import_trends` /
+`export_prometheus` / `scrape_init` (trend plumbing), `bench` /
+`bench_list` / `bench_show` / `bench_compare`, and the copy-paste narrate
+round-trip with **pi itself as the LLM** -
 `narrate_prompt` returns the grounded executive-summary prompt for pi to write
 in-session, `narrate_import` embeds pi's reply back, then `report` with
 `narrative:true`. Binary resolution: `$PG_ANALYSER_BIN` -> `pg-analyser` on PATH ->
