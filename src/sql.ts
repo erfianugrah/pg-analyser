@@ -118,9 +118,11 @@ const APP_QUERY = `(query not ilike all (array[${PLATFORM_NOISE}]) or query ilik
 
 // The RPC function a PostgREST request calls. The function name sits after the
 // parameter list, past the 160-char query text cut, so it is extracted from the
-// full text into its own column. PostgREST quotes the call as "schema"."fn"(;
-// pg_catalog.count(...) is unquoted, so it never matches.
-const RPC_FN_SQL = `case when query ilike '%pgrst_source%' then substring(query from '("[^"]+"\\."[^"]+")\\(') end`;
+// full text into its own column. PostgREST quotes the call as "schema"."fn"(
+// and aliases its result as pgrst_call; the greedy argument match ends at
+// ') pgrst_call', so nested casts and functions do not truncate the match.
+// pg_catalog.count(...) is unquoted and has no pgrst_call alias, so it never matches.
+export const RPC_FN_SQL = `case when query ilike '%pgrst_source%' then substring(query from '("[^"]+"\\."[^"]+")\\(.*\\)\\s+pgrst_call') end`;
 
 // Which Supabase service ran the statement, from the pg_stat_statements userid.
 // Auth (GoTrue) connects as supabase_auth_admin and Storage as
