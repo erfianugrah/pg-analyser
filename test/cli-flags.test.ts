@@ -27,6 +27,13 @@ describe("CLI help", () => {
   });
 });
 
+describe("bench rate flag", () => {
+  test("-R is accepted like --rate", () => {
+    expect(parseFlags(["bench", "-R", "250"]).rate).toBe(250);
+    expect(parseFlags(["bench", "--rate", "250"]).rate).toBe(250);
+  });
+});
+
 describe("flag value guard", () => {
   test("--db-config followed by another flag errors clearly (the reported bug)", () => {
     const { code, stderr } = run(["full", "--all", "--db-config", "--amcheck"]);

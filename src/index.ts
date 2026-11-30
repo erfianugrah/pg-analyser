@@ -359,7 +359,7 @@ export function parseFlags(argv: string[]): Flags {
     else if (a === "--warmup") out.warmup = Number(need("--warmup"));
     else if (a === "--runs") out.runs = Number(need("--runs"));
     else if (a === "--protocol") out.protocol = need("--protocol");
-    else if (a === "--rate") out.rate = Number(need("--rate"));
+    else if (a === "-R" || a === "--rate") out.rate = Number(need(a));
     else if (a === "--reset-stats") out.resetStats = true;
     else if (a === "--name") out.name = need("--name");
     else if (a === "--json") out.json = true;

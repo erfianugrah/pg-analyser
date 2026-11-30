@@ -10,10 +10,18 @@ import {
   renderListText,
   renderShowText,
   scriptHash,
+  scriptPath,
   spreadPct,
   summarizeRun,
 } from "../src/bench.ts";
 import { type BenchRunInput, HistoryStore } from "../src/store.ts";
+
+describe("scriptPath", () => {
+  test("strips a pgbench weight only for file reading", () => {
+    expect(scriptPath("query.sql@3")).toBe("query.sql");
+    expect(scriptPath("query.sql")).toBe("query.sql");
+  });
+});
 
 describe("parsePgbenchLog", () => {
   test("extracts microsecond latencies from the standard 6-field format", () => {

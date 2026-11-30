@@ -342,6 +342,11 @@ async function spawnPgbench(
   }
 }
 
+/** Strip pgbench's @weight suffix only when reading a script from disk. */
+export function scriptPath(arg: string): string {
+  return arg.replace(/@\d+$/, "");
+}
+
 /** pg_settings as a human-readable name -> setting map (current_setting form). */
 async function captureGucs(runner: DirectSqlRunner): Promise<GucMap | null> {
   try {
@@ -413,19 +418,6 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
       // non-fatal: version is stored for provenance only
     }
 
-    if (opts.resetStats) {
-      try {
-        await runner.run("SELECT pg_stat_statements_reset() AS reset");
-        console.error("> pg_stat_statements reset (benchmark window starts clean)");
-      } catch (err) {
-        console.error(
-          `> warning: --reset-stats failed (${err instanceof Error ? err.message : err}); needs superuser + pg_stat_statements - continuing unreset`,
-        );
-      }
-    }
-
-    const gucBefore = await captureGucs(runner);
-
     const scriptArgs: string[] = [];
     if (opts.scripts.length) {
       for (const f of opts.scripts) scriptArgs.push("-f", f);
@@ -437,6 +429,7 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
     const dir = await mkdtemp(join(tmpdir(), "pg-analyser-bench-"));
     const runs: RunStats[] = [];
     let loadMax = 0;
+    let gucBefore: GucMap | null = null;
     try {
       if (opts.warmupS > 0) {
         console.error(`> warmup: ${opts.warmupS}s (unmeasured)`);
@@ -449,12 +442,29 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
           String(threads),
           "-T",
           String(opts.warmupS),
+          "-s",
+          String(opts.scale),
+          ...(opts.rate ? ["--rate", String(opts.rate)] : []),
           "--protocol",
           opts.protocol,
         ]);
         if (w.code !== 0)
           throw new Error(`warmup failed (exit ${w.code}): ${w.stderr.slice(0, 300)}`);
       }
+
+      // The measured window starts after warmup. Resetting earlier would
+      // count warmup and pg_settings reads in pg_stat_statements.
+      if (opts.resetStats) {
+        try {
+          await runner.run("SELECT pg_stat_statements_reset() AS reset");
+          console.error("> pg_stat_statements reset (benchmark window starts clean)");
+        } catch (err) {
+          console.error(
+            `> warning: --reset-stats failed (${err instanceof Error ? err.message : err}); needs superuser + pg_stat_statements - continuing unreset`,
+          );
+        }
+      }
+      gucBefore = await captureGucs(runner);
 
       for (let i = 0; i < opts.runs; i++) {
         console.error(`> run ${i + 1}/${opts.runs}: ${opts.timeS}s (measured, logged)`);
@@ -492,7 +502,7 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
         let logText = "";
         const glob = new Bun.Glob(`${prefix.split("/").pop()}*`);
         for await (const f of glob.scan({ cwd: dir, absolute: true })) {
-          logText += `${await Bun.file(f).text()}\n`;
+          logText += `${await Bun.file(scriptPath(f)).text()}\n`;
         }
         if (!logText.trim())
           throw new Error(`no pgbench log files matched ${prefix}* - cannot compute percentiles`);
@@ -516,7 +526,7 @@ export async function runBench(opts: BenchOptions, store: HistoryStore): Promise
     const scriptText = opts.scripts.length
       ? (
           await Promise.all(
-            opts.scripts.map(async (f) => `-- file: ${f}\n${await Bun.file(f).text()}`),
+            opts.scripts.map(async (f) => `-- file: ${f}\n${await Bun.file(scriptPath(f)).text()}`),
           )
         ).join("\n")
       : null;
