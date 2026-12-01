@@ -88,6 +88,16 @@ const ENDPOINTS: ReadonlyArray<{ method: string; path: string; used: string }> =
   },
   {
     method: "get",
+    path: "/v1/projects/{ref}/analytics/endpoints/logs",
+    used: "per-path Data API usage from edge_logs (work-pg-analyser#15)",
+  },
+  {
+    method: "get",
+    path: "/v1/projects/{ref}/postgrest",
+    used: "exposed schemas for the Data API surface (db_schema only)",
+  },
+  {
+    method: "get",
     path: "/v1/projects/{ref}/api-keys",
     used: "monitoring_metrics secret (service_role fallback) for metrics",
   },

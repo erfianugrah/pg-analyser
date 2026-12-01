@@ -52,7 +52,12 @@ describe("perf query set is read-only", () => {
   test("jitTopStatements counts all four JIT compile phases", () => {
     // Review 2026-11-30 F11: inlining + optimization were missing and are often
     // the larger part (PG17 probe: 37.1 + 30.3 ms vs 0.5 + 29.5 ms).
-    for (const col of ["jit_generation_time", "jit_inlining_time", "jit_optimization_time", "jit_emission_time"]) {
+    for (const col of [
+      "jit_generation_time",
+      "jit_inlining_time",
+      "jit_optimization_time",
+      "jit_emission_time",
+    ]) {
       expect(QUERIES.jitTopStatements.split(col).length - 1).toBe(3); // jit_ms, pct_jit, order by
     }
   });

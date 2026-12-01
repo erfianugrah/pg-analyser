@@ -123,6 +123,39 @@ export class Management {
     ).then((d) => S.ApiCounts.parse(d).result);
   }
 
+  /**
+   * PostgREST config, reduced to the exposed schema list. The endpoint also
+   * returns the project's legacy JWT secret: the schema keeps only db_schema,
+   * so the secret is never held, stored or rendered (work-pg-analyser#15).
+   */
+  postgrestSchemas(ref: string) {
+    return this.#json(`/v1/projects/${ref}/postgrest`).then((d) =>
+      S.PostgrestSchemas.parse(d)
+        .db_schema.split(",")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    );
+  }
+
+  /**
+   * One query against the unified logs endpoint for [start, end). The endpoint
+   * caps a window at 24 hours, answers a query error as HTTP 200 with an
+   * `error` field, and allows 10 requests a minute (lexicanum
+   * supabase-management-api-logs-endpoint, traps 1, 5, 6).
+   */
+  async logsQuery(ref: string, sql: string, start: Date, end: Date): Promise<S.SqlRow[]> {
+    const qs = new URLSearchParams({
+      sql,
+      iso_timestamp_start: start.toISOString(),
+      iso_timestamp_end: end.toISOString(),
+    });
+    const d = S.LogsResponse.parse(
+      await this.#json(`/v1/projects/${ref}/analytics/endpoints/logs?${qs}`),
+    );
+    if (d.error) throw new Error(`logs query error: ${JSON.stringify(d.error).slice(0, 200)}`);
+    return d.result ?? [];
+  }
+
   /** Project API keys (anon / service_role / ...). */
   async apiKeys(ref: string): Promise<Array<{ name: string; api_key: string }>> {
     return parseApiKeys(await this.#json(apiKeysPath(ref)));

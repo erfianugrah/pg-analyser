@@ -476,6 +476,18 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_namespace aclexplode SQL; no metric family",
   },
+  data_api_exposed_surface: {
+    clause: "no-metric",
+    why: "has_table_privilege SQL + PostgREST config; no metric family",
+  },
+  data_api_exposed_unused: {
+    clause: "no-metric",
+    why: "edge_logs per-path counts from the logs endpoint; no metric family",
+  },
+  data_api_name_probes: {
+    clause: "no-metric",
+    why: "edge_logs per-path status counts from the logs endpoint; no metric family",
+  },
   // --- Config plane ---
   checkpoint_completion_low: {
     clause: "no-metric",

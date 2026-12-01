@@ -36,6 +36,7 @@ function base(): Analysis {
     functionStats: [],
     buckets: [],
     security: null,
+    dataApi: null,
     advisors: { performance: [], security: [] },
     apiCounts: [],
     sql: {
@@ -64,6 +65,7 @@ function base(): Analysis {
       multixactWraparound: [],
       neverVacuumed: [],
       fkUnindexed: [],
+      dataApiGrants: [],
       invalidIndexes: [],
       managedNoPk: [],
       topByWal: [],
@@ -5016,5 +5018,113 @@ describe("auth_lookup_heavy (getUser() per request shows as Auth's own statement
       { queryid: "x", calls: 5, pct_calls: 90, query: "SELECT users.id FROM users" },
     ];
     expect(deriveFindings(b).some((x) => x.heuristicId === "auth_lookup_heavy")).toBe(false);
+  });
+});
+
+describe("Data API surface (work-pg-analyser#15)", () => {
+  const grant = (schema: string, name: string, o: Partial<Record<string, boolean>> = {}) => ({
+    schema,
+    name,
+    kind: "r",
+    rls: o.rls ?? true,
+    anon_read: o.anon_read ?? false,
+    anon_write: o.anon_write ?? false,
+    auth_read: o.auth_read ?? false,
+    auth_write: o.auth_write ?? false,
+  });
+  const path = (p: string, ok: number, denied = 0, missing = 0) => ({
+    path: p,
+    requests: ok + denied + missing,
+    ok,
+    denied,
+    missing,
+    lastSeen: "2026-12-01T00:00:00",
+  });
+  const ids = (a: Analysis) =>
+    deriveFindings(a).filter((f) => f.heuristicId?.startsWith("data_api_"));
+
+  test("inventory counts only exposed schemas and relations with a grant", () => {
+    const a = base();
+    a.dataApi = { schemas: ["public"], usage: null, days: 7 };
+    a.sql.dataApiGrants = [
+      grant("public", "todos", { anon_read: true, auth_write: true }),
+      grant("public", "audit", { auth_read: true, rls: false }),
+      grant("public", "revoked"),
+      grant("private", "secrets", { anon_read: true }),
+    ];
+    const f = ids(a);
+    expect(f.map((x) => x.heuristicId)).toEqual(["data_api_exposed_surface"]);
+    expect(f[0]!.title).toBe("2 relations are reachable through the Data API (1 readable by anon)");
+    expect(f[0]!.evidence).toContain("1 of the tables have RLS off");
+    expect(f[0]!.evidence).not.toContain("secrets");
+  });
+
+  test("unknown schema config falls back to Supabase's default and says so", () => {
+    const a = base();
+    a.sql.dataApiGrants = [grant("public", "todos", { anon_read: true })];
+    const f = ids(a);
+    expect(f[0]!.evidence).toContain("assumed to be Supabase's default");
+  });
+
+  test("unused: exposed relations with no successful request; rpc and root paths ignored", () => {
+    const a = base();
+    a.dataApi = {
+      schemas: ["public"],
+      days: 7,
+      usage: [
+        path("/rest/v1/todos", 10),
+        path("/rest/v1/rpc/audit", 3),
+        path("/rest/v1/", 2),
+        path("/rest/v1/jobs", 0, 4),
+      ],
+    };
+    a.sql.dataApiGrants = [
+      grant("public", "todos", { anon_read: true }),
+      grant("public", "audit", { auth_read: true }),
+      grant("public", "jobs", { auth_read: true }),
+    ];
+    const u = ids(a).find((x) => x.heuristicId === "data_api_exposed_unused")!;
+    expect(u.title).toBe(
+      "2 of 3 exposed relations served no successful Data API request in 7 days",
+    );
+    expect(u.evidence).toStartWith("public.audit, public.jobs.");
+  });
+
+  test("no Data API traffic at all gets its own title", () => {
+    const a = base();
+    a.dataApi = { schemas: ["public"], days: 7, usage: [] };
+    a.sql.dataApiGrants = [grant("public", "todos", { anon_read: true })];
+    expect(ids(a).find((x) => x.heuristicId === "data_api_exposed_unused")!.title).toBe(
+      "No successful Data API request in 7 days, yet 1 relation is exposed",
+    );
+  });
+
+  test("probes: 401 on an existing name leaks existence, 404 is a missing name, 401 on an unknown name is a failed key", () => {
+    const a = base();
+    const usage = [
+      path("/rest/v1/api_tokens", 0, 2),
+      path("/rest/v1/user_keys", 0, 2),
+      path("/rest/v1/ghost", 0, 3),
+    ];
+    for (let i = 0; i < 9; i++) usage.push(path(`/rest/v1/probe_${i}`, 0, 0, 1));
+    a.dataApi = { schemas: ["public"], days: 7, usage };
+    a.sql.dataApiGrants = [
+      grant("public", "todos", { anon_read: true }),
+      grant("public", "api_tokens"),
+      grant("public", "user_keys"),
+    ];
+    const p = ids(a).find((x) => x.heuristicId === "data_api_name_probes")!;
+    expect(p.title).toBe(
+      "11 table names requested through the Data API got only error answers (2 of them exist)",
+    );
+    expect(p.evidence).toContain("api_tokens, user_keys");
+    expect(p.evidence).not.toContain("ghost");
+  });
+
+  test("below the probe threshold there is no probe finding", () => {
+    const a = base();
+    a.dataApi = { schemas: ["public"], days: 7, usage: [path("/rest/v1/nope", 0, 0, 1)] };
+    a.sql.dataApiGrants = [grant("public", "todos", { anon_read: true })];
+    expect(ids(a).some((x) => x.heuristicId === "data_api_name_probes")).toBe(false);
   });
 });

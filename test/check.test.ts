@@ -26,6 +26,7 @@ function base(): Analysis {
     functionStats: [],
     buckets: [],
     security: null,
+    dataApi: null,
     advisors: { performance: [], security: [] },
     apiCounts: [],
     sql: {
@@ -54,6 +55,7 @@ function base(): Analysis {
       multixactWraparound: [],
       neverVacuumed: [],
       fkUnindexed: [],
+      dataApiGrants: [],
       invalidIndexes: [],
       managedNoPk: [],
       topByWal: [],

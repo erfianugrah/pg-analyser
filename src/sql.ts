@@ -1321,6 +1321,34 @@ export const QUERIES = {
   // index), which flagged every FK as unindexed. Expression/partial indexes are
   // excluded: indkey 0 keys can't prefix-match and a partial index can't serve
   // the FK enforcement scan of every child row.
+  // Data API surface (work-pg-analyser#15): every relation in an app schema
+  // with what the anon and authenticated roles can do on it, PUBLIC grants
+  // included (has_table_privilege). Relations with no grant stay in: a name
+  // that exists answers 401/403 to a caller and a missing one 404, so the
+  // finding needs both to tell an existence leak from a probe. The finding
+  // keeps the schemas PostgREST exposes. The roles are joined from pg_roles by
+  // name, so a database without them returns no rows instead of failing
+  // (has_table_privilege('anon', ...) errors on a missing role).
+  dataApiGrants: /* sql */ `
+    select
+      n.nspname as schema,
+      c.relname as name,
+      c.relkind::text as kind,
+      c.relrowsecurity as rls,
+      bool_or(r.rolname = 'anon' and has_table_privilege(r.oid, c.oid, 'SELECT')) as anon_read,
+      bool_or(r.rolname = 'anon' and has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE')) as anon_write,
+      bool_or(r.rolname = 'authenticated' and has_table_privilege(r.oid, c.oid, 'SELECT')) as auth_read,
+      bool_or(r.rolname = 'authenticated' and has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE')) as auth_write
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    cross join pg_roles r
+    where r.rolname in ('anon', 'authenticated')
+      and c.relkind in ('r', 'p', 'v', 'm', 'f')
+      and n.nspname not in (${NON_APP_SCHEMAS_SQL})
+    group by n.nspname, c.relname, c.relkind, c.relrowsecurity
+    order by 1, 2
+    limit 2000`,
+
   fkUnindexed: /* sql */ `
     select
       n.nspname as schema,

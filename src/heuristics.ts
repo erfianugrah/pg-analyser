@@ -137,6 +137,15 @@ export const THRESHOLDS = {
   fnErrWarnFrac: 0.1,
   fnErrHighFrac: 0.2,
   fnMinRequests: 3,
+  /**
+   * data_api_*: days of edge_logs read for per-path Data API usage, one 24 h
+   * logs query per day (the endpoint's window cap; 10 queries a minute). Log
+   * retention depends on the plan, so a project keeping fewer days reads its
+   * older windows as empty.
+   */
+  dataApiUsageDays: 7,
+  /** data_api_name_probes: distinct 4xx-only names before a probe finding fires. */
+  dataApiProbeMinNames: 10,
   /** Edge-function client-error (4xx) rate worth noting. */
   fnClientErrFrac: 0.2,
   /** Memory available / total below this = pressure. */
@@ -1007,6 +1016,47 @@ export const HEURISTICS: Record<string, Heuristic> = {
     remediation:
       "REVOKE CREATE ON SCHEMA public FROM PUBLIC and grant it only to the specific roles that need it. Keep application objects in a dedicated schema owned by the app role.",
     docUrl: "https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATTERNS",
+    reviewed: R,
+  },
+  data_api_exposed_surface: {
+    id: "data_api_exposed_surface",
+    plane: "Config",
+    sql: "-- per relation in an exposed schema: has_table_privilege('anon' | 'authenticated', <relation>, 'SELECT' | 'INSERT, UPDATE, DELETE')\nREVOKE ALL ON TABLE <schema>.<table> FROM anon, authenticated;  -- for each relation the app does not call through the Data API",
+    howToVerify:
+      "Re-run the report: the relation count drops. A revoked table answers 401 (anon) or 403 (authenticated) with 42501 instead of rows.",
+    whyItMatters:
+      "Every relation the anon or authenticated role can read or write in a schema PostgREST exposes is a public HTTP endpoint at /rest/v1/<name>; only grants and RLS stand between it and any holder of the publishable key. Older projects grant anon and authenticated full privileges on every new table in public by default, so the surface grows with each migration unless someone revokes it.",
+    remediation:
+      "Keep the list to what the app calls: revoke anon and authenticated on the rest, or move internal tables to a schema that is not exposed. Turn off 'Automatically expose new tables' in the Data API settings so new tables start unexposed, and keep RLS on every exposed table.",
+    docUrl: "https://supabase.com/docs/guides/api/securing-your-api",
+    changelogUrl:
+      "https://supabase.com/changelog/45329-breaking-change-tables-not-exposed-to-data-and-graphql-api-automatically",
+    reviewed: R,
+  },
+  data_api_exposed_unused: {
+    id: "data_api_exposed_unused",
+    plane: "Config",
+    sql: "REVOKE ALL ON TABLE <schema>.<table> FROM anon, authenticated;\n-- or: ALTER TABLE <schema>.<table> SET SCHEMA private;  -- a schema not in the exposed list",
+    howToVerify:
+      "Watch the app for a week after the revoke: a client that did use the table gets 401/403 with 42501 and the hint naming the missing grant. Re-run the report: the relation leaves both lists.",
+    whyItMatters:
+      "A relation that no client reached through the Data API in the window keeps its grants for nothing: the grant is attack surface with no user. Unused exposed tables are usually internal (audit, staging, job state) and the most likely to have no or weak RLS.",
+    remediation:
+      "Confirm the table is not called through the Data API (GraphQL, server code with service_role over REST, a monthly job), then revoke anon and authenticated or move it to a schema PostgREST does not expose. The window is the plan's log retention, at most the queried days.",
+    docUrl: "https://supabase.com/docs/guides/api/securing-your-api",
+    reviewed: R,
+  },
+  data_api_name_probes: {
+    id: "data_api_name_probes",
+    plane: "Config",
+    sql: "-- in the dashboard Logs Explorer, over the same window:\nselect log_attributes['request.path'] as path, log_attributes['request.headers.cf_connecting_ip'] as ip, log_attributes['response.status_code'] as status, count() as n\nfrom logs where source = 'edge_logs' and log_attributes['request.path'] like '/rest/v1/%'\n  and toInt32OrZero(log_attributes['response.status_code']) >= 400\ngroup by path, ip, status order by n desc limit 100;",
+    howToVerify:
+      "Run the Logs Explorer query: the client addresses behind the 4xx-only names show whether this is one scanner or a misconfigured app.",
+    whyItMatters:
+      "PostgREST answers 401/403 (42501) for a relation that exists but the caller may not use, and 404 (PGRST205) for one that does not exist, so a caller who lists names learns which tables a project has even when every grant is revoked. Many names that only ever got errors read as enumeration with the publishable key.",
+    remediation:
+      "Move tables that must stay secret out of the exposed schemas: a relation in a schema PostgREST does not expose answers 404 like a missing one. Block the client addresses with network restrictions or a pre-request function if the probing continues.",
+    docUrl: "https://docs.postgrest.org/en/stable/references/errors.html",
     reviewed: R,
   },
   wal_heavy_statement: {

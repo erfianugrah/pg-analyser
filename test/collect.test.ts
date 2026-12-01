@@ -43,6 +43,25 @@ function fullRoutes(overrides: Record<string, () => Response> = {}) {
     if (clean.endsWith("/advisors/performance")) return jsonResponse(advisorsPerf);
     if (clean.endsWith("/advisors/security")) return jsonResponse({ lints: [] });
     if (clean.includes("usage.api-counts")) return jsonResponse(apiCounts);
+    if (clean.endsWith("/postgrest"))
+      return jsonResponse({
+        db_schema: "public, api",
+        max_rows: 1000,
+        jwt_secret: "must-not-be-kept",
+      });
+    if (clean.endsWith("/analytics/endpoints/logs"))
+      return jsonResponse({
+        result: [
+          {
+            path: "/rest/v1/todos",
+            requests: 5,
+            ok: 5,
+            denied: 0,
+            missing: 0,
+            last_seen: "2026-12-01T00:00:00",
+          },
+        ],
+      });
     if (clean.endsWith("/database/query/read-only")) {
       const q = String(JSON.parse((init?.body as string) ?? "{}").query ?? "");
       if (q.includes("cache_hit_pct")) return jsonResponse([{ cache_hit_pct: "99.50" }]);
@@ -83,6 +102,20 @@ describe("collect", () => {
     expect(names.has("node_memory_Dirty_bytes")).toBe(true);
     expect(a.metrics.samples).toHaveLength(4);
     expect(a.errors).toHaveLength(0);
+    // Data API plane (work-pg-analyser#15): schemas parsed, the JWT secret the
+    // endpoint also returns is never kept; usage merged over every daily window.
+    expect(a.dataApi?.schemas).toEqual(["public", "api"]);
+    expect(JSON.stringify(a)).not.toContain("must-not-be-kept");
+    expect(a.dataApi?.usage).toEqual([
+      {
+        path: "/rest/v1/todos",
+        requests: 35,
+        ok: 35,
+        denied: 0,
+        missing: 0,
+        lastSeen: "2026-12-01T00:00:00",
+      },
+    ]);
     expect(backupsUnused).toBeDefined();
   });
 
@@ -873,5 +906,44 @@ describe("sqlPrivileges (non-superuser --db-url, e.g. the postgres role)", () =>
     };
     await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: readonly });
     expect(seen.some((q) => /has_function_privilege/.test(q))).toBe(false);
+  });
+});
+
+describe("fetchDataApiUsage", () => {
+  test("retries a failed window once, then merges paths across windows", async () => {
+    const { fetchDataApiUsage } = await import("../src/dataapi.ts");
+    let calls = 0;
+    const m = {
+      logsQuery: async () => {
+        calls++;
+        if (calls === 1) throw new Error("544 Request timed out");
+        return [
+          {
+            path: "/rest/v1/a",
+            requests: 2,
+            ok: 1,
+            denied: 1,
+            missing: 0,
+            last_seen: `2026-12-0${calls}`,
+          },
+        ];
+      },
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: structural fake of Management
+    const u = await fetchDataApiUsage(m as any, "ref", 2, new Date(), 0);
+    expect(calls).toBe(3);
+    expect(u).toEqual([
+      { path: "/rest/v1/a", requests: 4, ok: 2, denied: 2, missing: 0, lastSeen: "2026-12-03" },
+    ]);
+  });
+  test("a window failing twice fails the plane (no partial history)", async () => {
+    const { fetchDataApiUsage } = await import("../src/dataapi.ts");
+    const m = {
+      logsQuery: async () => {
+        throw new Error("down");
+      },
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: structural fake of Management
+    await expect(fetchDataApiUsage(m as any, "ref", 2, new Date(), 0)).rejects.toThrow("down");
   });
 });

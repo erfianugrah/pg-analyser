@@ -233,6 +233,26 @@ export const ApiCounts = z.object({
 export const SqlRows = z.array(z.record(z.string(), z.unknown()));
 export type SqlRow = Record<string, unknown>;
 
+/** GET /v1/projects/{ref}/postgrest, db_schema only (z.object strips jwt_secret). */
+export const PostgrestSchemas = z.object({ db_schema: z.string() });
+
+/** GET /v1/projects/{ref}/analytics/endpoints/logs: 200 with result, or 200 with error. */
+export const LogsResponse = z.object({
+  result: SqlRows.nullable().optional(),
+  error: z.unknown().optional(),
+});
+
+/** One Data API path's edge_logs counts over the queried windows. */
+export const DataApiPathUsage = z.object({
+  path: z.string(),
+  requests: z.number(),
+  ok: z.number(),
+  denied: z.number(),
+  missing: z.number(),
+  lastSeen: z.string().nullable(),
+});
+export type DataApiPathUsage = z.infer<typeof DataApiPathUsage>;
+
 // --- composed Analysis (the report input) ---
 
 export const MetricSample = z.object({
@@ -353,6 +373,18 @@ export const Analysis = z.object({
     performance: z.array(Advisor),
     security: z.array(Advisor),
   }),
+  // Data API surface (work-pg-analyser#15). schemas: PostgREST's exposed
+  // schemas (null: not fetched, e.g. no PAT). usage: per-path edge_logs counts
+  // over `days` (null: not fetched or the logs query failed). Defaulted for
+  // back-compat with analysis.json written before this plane existed.
+  dataApi: z
+    .object({
+      schemas: z.array(z.string()).nullable(),
+      usage: z.array(DataApiPathUsage).nullable(),
+      days: z.number(),
+    })
+    .nullable()
+    .default(null),
   apiCounts: ApiCounts.shape.result,
   sql: z.object({
     dbSize: z.string().nullable(),
@@ -417,6 +449,10 @@ export const Analysis = z.object({
     neverVacuumed: SqlRows.default([]),
     // Foreign keys with no covering index (slow cascades / lock escalation).
     fkUnindexed: SqlRows.default([]),
+    // Tables / views anon or authenticated can read or write (has_table_privilege,
+    // PUBLIC grants included), every non-system schema; the finding filters to
+    // the exposed ones. Back-compat default.
+    dataApiGrants: SqlRows.default([]),
     // Invalid / not-ready indexes (failed CONCURRENTLY builds). Back-compat.
     invalidIndexes: SqlRows.default([]),
     // Managed-schema (auth/storage) base tables missing a primary key - a

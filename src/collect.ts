@@ -1,5 +1,7 @@
 import { detectEpisodes } from "./contention.ts";
+import { fetchDataApiUsage } from "./dataapi.ts";
 import { parseFreezeLog } from "./freezelog.ts";
+import { THRESHOLDS } from "./heuristics.ts";
 import { parseLockLog } from "./locklog.ts";
 import { type Logger, log } from "./log.ts";
 import { Management } from "./management.ts";
@@ -7,7 +9,7 @@ import { parsePrometheus } from "./metrics.ts";
 import { fetchIncidentSeries, fetchTrends } from "./prometheus.ts";
 import { parseRestartLog } from "./restartlog.ts";
 import { isUnwrappedAuth } from "./rls.ts";
-import { type Analysis, MetricSample, type SqlRow } from "./schemas.ts";
+import { type Analysis, type DataApiPathUsage, MetricSample, type SqlRow } from "./schemas.ts";
 import { collectSplinterLints } from "./splinter.ts";
 import { logGrepQuery, logTailQuery, QUERIES, relationNamesQuery, withPgssSchema } from "./sql.ts";
 import { ManagementSqlRunner, type SqlRunner } from "./sqlrunner.ts";
@@ -278,6 +280,8 @@ export async function collect(
     perfAdvisors,
     secAdvisors,
     apiCounts,
+    dataApiSchemas,
+    dataApiUsage,
     dbSizeRows,
     cacheHitRows,
     statsResetRows,
@@ -302,6 +306,7 @@ export async function collect(
     sequenceExhaustion,
     neverVacuumed,
     fkUnindexed,
+    dataApiGrants,
     invalidIndexes,
     managedNoPk,
     topByWal,
@@ -353,6 +358,14 @@ export async function collect(
     mgmt("advisors:performance", (mm) => mm.advisors(ref, "performance"), []),
     mgmt("advisors:security", (mm) => mm.advisors(ref, "security"), []),
     mgmt("apiCounts", (mm) => mm.apiCounts(ref, interval), []),
+    // Data API surface (work-pg-analyser#15): exposed schemas are config (works
+    // paused); per-path edge_logs usage is a live logs read.
+    mgmt("dataApiSchemas", (mm) => mm.postgrestSchemas(ref), null),
+    mgmtLive(
+      "dataApiUsage",
+      (mm) => fetchDataApiUsage(mm, ref, THRESHOLDS.dataApiUsageDays),
+      null as DataApiPathUsage[] | null,
+    ),
     sql("dbSize"),
     sql("cacheHit"),
     sql("statsResetAge"),
@@ -378,6 +391,7 @@ export async function collect(
     sql("sequenceExhaustion"),
     sql("neverVacuumed"),
     sql("fkUnindexed"),
+    sql("dataApiGrants"),
     sql("invalidIndexes"),
     sql("managedNoPk"),
     sql("topByWal"),
@@ -1062,6 +1076,9 @@ export async function collect(
     // per-endpoint 403/beta-gate, the parsed config otherwise).
     security: noPat ? null : { auth: authConfig, networkRestrictions, sslEnforcement },
     advisors: { performance: performanceAdvisors, security: securityAdvisors },
+    dataApi: noPat
+      ? null
+      : { schemas: dataApiSchemas, usage: dataApiUsage, days: THRESHOLDS.dataApiUsageDays },
     apiCounts,
     sql: {
       dbSize,
@@ -1097,6 +1114,7 @@ export async function collect(
       sequenceExhaustion,
       neverVacuumed,
       fkUnindexed,
+      dataApiGrants,
       invalidIndexes,
       managedNoPk,
       topByWal,

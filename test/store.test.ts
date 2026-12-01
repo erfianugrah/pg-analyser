@@ -33,6 +33,7 @@ function makeAnalysis(opts: {
     functionStats: [],
     buckets: [],
     security: null,
+    dataApi: null,
     advisors: { performance: [], security: [] },
     apiCounts: [],
     sql: {
@@ -61,6 +62,7 @@ function makeAnalysis(opts: {
       multixactWraparound: [],
       neverVacuumed: [],
       fkUnindexed: [],
+      dataApiGrants: [],
       invalidIndexes: [],
       managedNoPk: [],
       topByWal: [],

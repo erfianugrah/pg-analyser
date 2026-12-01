@@ -1,4 +1,5 @@
 import { appRows, isAppSchema } from "./appschema.ts";
+import { dataApiFindings } from "./dataapi.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
 import { lintFix } from "./lints.ts";
 import {
@@ -1777,6 +1778,7 @@ export function deriveFindings(a: Analysis): Finding[] {
       ...meta("public_schema_create"),
     });
   }
+  out.push(...dataApiFindings(a));
   // Top WAL-generating statement (write-amplification hotspot).
   const walTop = a.sql.topByWal[0];
   if (walTop && num(walTop.pct_wal) >= THRESHOLDS.walHeavyPct) {

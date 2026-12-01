@@ -53,6 +53,7 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
     functionStats: [],
     buckets: [],
     security: null,
+    dataApi: null,
     advisors: {
       performance: [
         { name: "x", title: "Multiple Permissive Policies", level: "WARN", detail: "detail here" },
@@ -89,6 +90,7 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       multixactWraparound: [],
       neverVacuumed: [],
       fkUnindexed: [],
+      dataApiGrants: [],
       invalidIndexes: [],
       managedNoPk: [],
       topByWal: [],
@@ -1040,6 +1042,7 @@ describe("renderSummary", () => {
         multixactWraparound: [],
         neverVacuumed: [],
         fkUnindexed: [],
+        dataApiGrants: [],
         invalidIndexes: [],
         managedNoPk: [],
         topByWal: [],
