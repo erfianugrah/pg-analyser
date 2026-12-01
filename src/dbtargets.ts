@@ -124,3 +124,26 @@ export function resolveTargets(raw: RawEntry[], fallbackRef?: string): DbTarget[
     };
   });
 }
+
+/**
+ * The superuser target a single-project command may use for `ref`. A lone
+ * target is used for `--ref` only when it IS that project: its ref (config
+ * entry, or derived from the connstring) must equal `ref`. Before this check
+ * an ambient PG_ANALYSER_DB_URL (or bun's auto-loaded .env) for project B ran
+ * the SQL planes of `--ref A` against B's database and filed them under A.
+ * Returns undefined when there is no single target; throws on a mismatch.
+ */
+export function singleTargetFor(
+  targets: DbTarget[],
+  ref: string | undefined,
+): DbTarget | undefined {
+  if (targets.length !== 1) return undefined;
+  const t = targets[0]!;
+  if (ref && t.ref !== ref)
+    throw new Error(
+      `the superuser connstring ${redactConnstring(t.dbUrl)} is for project ${t.ref}, but --ref is ${ref}. ` +
+        `Pass --db-url for ${ref}, or unset PG_ANALYSER_DB_URL / remove ./pg-analyser.databases.json ` +
+        `(bun also loads ./.env) to run ${ref} on its PAT read-only SQL.`,
+    );
+  return t;
+}

@@ -25,6 +25,7 @@ import {
   REF,
   regionFromConnstring,
   resolveTargets,
+  singleTargetFor,
 } from "./dbtargets.ts";
 import { computeDiff, renderDiffText } from "./diff.ts";
 import { deriveFindings } from "./findings.ts";
@@ -1621,7 +1622,12 @@ async function main(): Promise<void> {
       flags.refs = [...new Set(flags.refs)];
       flags.ref ??= flags.refs.at(-1);
     }
-    const singleDbUrl = targets.length === 1 ? targets[0]!.dbUrl : undefined;
+    // A lone superuser target serves a single --ref only when it is that
+    // project (singleTargetFor throws on a mismatch). Multi-ref runs never use
+    // it: their per-ref branches pass no connstring.
+    // Resolved lazily: only the commands that run SQL on it check the ref.
+    const singleDbUrl = (): string | undefined =>
+      flags.refs.length > 1 ? undefined : singleTargetFor(targets, flags.ref)?.dbUrl;
 
     switch (cmd) {
       case "analyze": {
@@ -1638,7 +1644,7 @@ async function main(): Promise<void> {
           flags.out ?? (await nestedOut(ref)),
           flags.prometheus,
           flags.interval,
-          singleDbUrl,
+          singleDbUrl(),
           !flags.noSyncCheck,
           flags.amcheck,
           targets[0],
@@ -1694,7 +1700,7 @@ async function main(): Promise<void> {
           store,
           ret,
           flags.interval,
-          singleDbUrl,
+          singleDbUrl(),
           !flags.noSyncCheck,
         );
         break;
@@ -1808,7 +1814,7 @@ async function main(): Promise<void> {
           dir,
           flags.prometheus,
           flags.interval,
-          singleDbUrl,
+          singleDbUrl(),
           !flags.noSyncCheck,
           flags.amcheck,
         );

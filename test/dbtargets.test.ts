@@ -5,6 +5,7 @@ import {
   refFromConnstring,
   regionFromConnstring,
   resolveTargets,
+  singleTargetFor,
   withSupabaseSsl,
 } from "../src/dbtargets.ts";
 
@@ -159,5 +160,25 @@ describe("resolveTargets", () => {
     } catch (e) {
       expect(String(e)).not.toContain("sekret");
     }
+  });
+});
+
+describe("singleTargetFor", () => {
+  const url = (ref: string) =>
+    `postgresql://postgres.${ref}:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres`;
+  const A = "aaaaaaaaaaaaaaaaaaaa";
+  const B = "bbbbbbbbbbbbbbbbbbbb";
+  test("a target for another project is refused, password redacted", () => {
+    const t = resolveTargets([{ dbUrl: url(B) }]);
+    expect(() => singleTargetFor(t, A)).toThrow(`is for project ${B}, but --ref is ${A}`);
+    expect(() => singleTargetFor(t, A)).not.toThrow(/pw@/);
+  });
+  test("the matching project, no --ref, or several targets pass", () => {
+    expect(singleTargetFor(resolveTargets([{ dbUrl: url(A) }]), A)?.ref).toBe(A);
+    expect(singleTargetFor(resolveTargets([{ dbUrl: url(B) }]), undefined)?.ref).toBe(B);
+    expect(
+      singleTargetFor(resolveTargets([{ dbUrl: url(A) }, { dbUrl: url(B) }]), A),
+    ).toBeUndefined();
+    expect(singleTargetFor([], A)).toBeUndefined();
   });
 });
