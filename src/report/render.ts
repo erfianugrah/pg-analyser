@@ -1410,7 +1410,7 @@ ${capabilitiesSection(a)}`,
       ? drill(
           "jit",
           "JIT compilation share",
-          "statements paying LLVM jit generation+emission time (pg_stat_statements jit_*, PG15+) - pure overhead on short OLTP queries",
+          "statements paying LLVM jit compile time (generation + inlining + optimization + emission, pg_stat_statements jit_*, PG15+) - pure overhead on short OLTP queries",
           sqlTable(a.sql.jitTopStatements, { mono: ["query"], hide: ["queryid", "total_ms"] }),
         )
       : "",

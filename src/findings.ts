@@ -472,7 +472,7 @@ export function configTuningFindings(a: Analysis): Finding[] {
     out.push({
       severity: "low",
       category: "Performance",
-      title: `checkpoint_completion_target is ${cct} (below 0.9)`,
+      title: `checkpoint_completion_target is ${cct} (Postgres default and recommended: 0.9)`,
       anchor,
       ...meta("checkpoint_completion_low"),
     });
@@ -3554,7 +3554,7 @@ export function deriveFindings(a: Analysis): Finding[] {
     }
   }
 
-  // JIT overhead: statements whose jit generation+emission time is a large
+  // JIT overhead: statements whose jit compile time (all four phases) is a large
   // share of their total exec time. JIT pays off on long analytics; on short
   // OLTP queries the compile time is pure per-call overhead. jit_* pgss fields
   // exist PG15+ (the plane is version-gated at collect).
