@@ -589,7 +589,7 @@ src/
                  over 6 h splits; newest 8 kept) - one from-to span had
                  claimed seven months off 74 MB of rotated files on a
                  project that restarted inside that span. Input: collect.ts reads
-                 up to the newest 10 uncompressed log-directory entries newest-first in 16 MB windows
+                 the newest 10 log-directory entries (.gz rotations among them are dropped after the listing, so fewer may be read) newest-first in 16 MB windows
                  through logGrepQuery (filtered server-side, so only stop/start/
                  checkpoint lines cross the wire), up to 256 MB (~78 h at a
                  measured 3.29 MB/h); falls back to the lock-wave tails. .gz
@@ -1148,11 +1148,12 @@ PG17 project):
   `promtool tsdb create-blocks-from openmetrics` (two tokens; ships in the
   prom/prometheus image, run --user 65534) backfills the scrape-init volume so
   Grafana queries history RETROACTIVELY. Verified live vs prom/prometheus:v3.1.0.
-  The metrics
-  allowlist keeps the counter families (node_cpu/disk/network *_total) so rates
-  (CPU%, IOPS, throughput) are computable once >=2 snapshots exist - a single
-  scrape of a counter is meaningless. The store keeps those counter families;
-  the point-in-time report does not render a curated metrics table.
+  Every scrape is
+  stored whole (no allowlist: `collect.ts` captures the full scrape and
+  `store.ts` inserts every sample), so counter families (node_cpu/disk/network
+  *_total) give rates (CPU%, IOPS, throughput) once >=2 snapshots exist - a
+  single scrape of a counter is meaningless. The point-in-time report does not
+  render a curated metrics table.
 - Per-function invocation stats: `GET /v1/projects/:ref/analytics/endpoints/
   functions.combined-stats?interval=<window>&function_id=<id>` returns
   per-time-bucket `{ request_count, success_count, client_err_count,
