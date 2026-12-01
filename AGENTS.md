@@ -280,6 +280,13 @@ src/
                  (PAT read-only runner, default) + DirectSqlRunner (superuser
                  --db-url via Bun.SQL - full access, any/multiple PG). collect
                  injects one; meta.sqlSource records which. Connstring NEVER stored.
+                 ManagementSqlRunner caps queries in flight at 6
+                 (PG_ANALYSER_SQL_CONCURRENCY): each read-only call opens a
+                 connection, and ~55 at once exhausted a 60-connection instance
+                 (53300) on 2026-12-01; same wall time (~60 s) after the cap.
+                 collect probes server_version_num when the pgSettings plane
+                 fails, so version-gated planes (checkpointer, jit, pg_stat_io)
+                 never fall back to version 0.
   splinter.ts    self-hosted Performance Advisor: runs the vendored splinter.sql
                  (src/splinter.sql, Apache-2.0) over a superuser --db-url via
                  the simple-query protocol, as a fallback when the hosted

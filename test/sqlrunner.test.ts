@@ -3,10 +3,12 @@ import type { Management } from "../src/management.ts";
 import type { SqlRow } from "../src/schemas.ts";
 import {
   DirectSqlRunner,
+  limiter,
   ManagementSqlRunner,
   normalizeMultiResult,
   type SqlLike,
   sessionGuard,
+  sqlConcurrency,
 } from "../src/sqlrunner.ts";
 
 /** A recording fake for the Bun.SQL slice DirectSqlRunner needs. */
@@ -154,5 +156,49 @@ describe("normalizeMultiResult", () => {
   });
   test("empty result -> a single empty set", () => {
     expect(normalizeMultiResult([])).toEqual([[]]);
+  });
+});
+
+describe("ManagementSqlRunner concurrency (53300 on small instances, 2026-12-01)", () => {
+  test("never runs more than PG_ANALYSER_SQL_CONCURRENCY queries at once, all complete in order", async () => {
+    const prev = process.env.PG_ANALYSER_SQL_CONCURRENCY;
+    process.env.PG_ANALYSER_SQL_CONCURRENCY = "3";
+    let inFlight = 0;
+    let peak = 0;
+    const m = {
+      readOnlySql: async (_ref: string, q: string) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await Bun.sleep(5);
+        inFlight--;
+        return [{ q }];
+      },
+    };
+    try {
+      // biome-ignore lint/suspicious/noExplicitAny: structural fake of Management
+      const r = new ManagementSqlRunner(m as any, "ref");
+      const out = await Promise.all(Array.from({ length: 20 }, (_, i) => r.run(`q${i}`)));
+      expect(peak).toBe(3);
+      expect(out.map((x) => x[0]?.q)).toEqual(Array.from({ length: 20 }, (_, i) => `q${i}`));
+    } finally {
+      if (prev === undefined) delete process.env.PG_ANALYSER_SQL_CONCURRENCY;
+      else process.env.PG_ANALYSER_SQL_CONCURRENCY = prev;
+    }
+  });
+  test("a failing query releases its slot", async () => {
+    const lim = limiter(1);
+    await expect(
+      lim(async () => {
+        throw new Error("x");
+      }),
+    ).rejects.toThrow("x");
+    expect(await lim(async () => 7)).toBe(7);
+  });
+  test("bad env values fall back to 6", () => {
+    for (const v of ["0", "-2", "abc", "1.5"]) {
+      process.env.PG_ANALYSER_SQL_CONCURRENCY = v;
+      expect(sqlConcurrency()).toBe(6);
+    }
+    delete process.env.PG_ANALYSER_SQL_CONCURRENCY;
   });
 });

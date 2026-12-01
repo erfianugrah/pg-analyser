@@ -48,15 +48,45 @@ export function normalizeMultiResult(res: unknown[]): SqlRow[][] {
   return Array.isArray(res[0]) ? (res as SqlRow[][]) : [res as SqlRow[]];
 }
 
+/**
+ * Read-only SQL queries in flight per project. Each call to the read-only
+ * endpoint opens its own database connection, and collect() starts ~55 planes
+ * at once: on a small instance (max_connections 60, 3 reserved) that ran out
+ * of slots and failed planes at random with 53300 (2026-12-01). The superuser
+ * runner is capped the same way by its pool (max 2). PG_ANALYSER_SQL_CONCURRENCY
+ * overrides.
+ */
+export function sqlConcurrency(): number {
+  const n = Number(process.env.PG_ANALYSER_SQL_CONCURRENCY ?? 6);
+  return Number.isInteger(n) && n >= 1 ? n : 6;
+}
+
+/** Minimal FIFO semaphore: at most `limit` calls of `fn` run at once. */
+export function limiter(limit: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((res) => queue.push(res));
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
+
 /** PAT path: delegates to the Management API read-only SQL endpoint. */
 export class ManagementSqlRunner implements SqlRunner {
   readonly source = "read-only" as const;
+  readonly #limit = limiter(sqlConcurrency());
   constructor(
     private readonly m: Management,
     private readonly ref: string,
   ) {}
   run(query: string): Promise<SqlRow[]> {
-    return this.m.readOnlySql(this.ref, query);
+    return this.#limit(() => this.m.readOnlySql(this.ref, query));
   }
 }
 

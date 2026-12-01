@@ -1329,6 +1329,9 @@ export const QUERIES = {
   // keeps the schemas PostgREST exposes. The roles are joined from pg_roles by
   // name, so a database without them returns no rows instead of failing
   // (has_table_privilege('anon', ...) errors on a missing role).
+  // Version fallback when the pgSettings plane failed (collect.ts serverMajor).
+  serverVersionNum: /* sql */ `select current_setting('server_version_num')::int as v`,
+
   dataApiGrants: /* sql */ `
     select
       n.nspname as schema,

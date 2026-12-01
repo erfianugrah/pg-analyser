@@ -317,6 +317,15 @@ auto-fetched with `reveal=true`. Analyze/full/snapshot cache it in memory only;
 `scrape-init` writes it into the generated `prometheus.yml`, whose default
 directory is gitignored.
 
+**Project-scoped tokens** work. Measured 2026-12-01 with a token scoped to
+one organization's projects (`analyze` against one of them): every plane
+collected - API keys with `reveal=true`, the metrics endpoint, read-only
+SQL, advisors, config, backups, logs, the Data API surface - except the org
+entitlement (can disk be modified without a compute upgrade), which needs
+`organizations_read` and is recorded as a collection note. `--all` lists only
+the projects the token can see; without `organizations_read` the output is
+grouped by organization id instead of the organization's name.
+
 ### Superuser SQL (your own projects): `--db-url`
 
 The default SQL tier is the PAT read-only runner (`supabase_read_only_user`) -
@@ -764,6 +773,7 @@ a sweep.
 | Log says advisor lint SQL drifted / catalog stale    | Re-vendor `src/splinter.sql` from `supabase/splinter`, or re-review `docs/heuristics.md`. Advisory only; `--no-sync-check` skips it. |
 | Report shows a degraded/empty state                  | Project is paused or unreachable - empty sections mean "not collected", not "clean". The collection-notes section lists why.         |
 | A sweep is too quiet / you want per-plane detail     | Set `PG_ANALYSER_LOG_LEVEL=info` (or `debug`); a multi-project sweep quiets routine INFO by default (see Logging).                        |
+| SQL planes fail with `53300 remaining connection slots are reserved` | The instance is out of connections; each read-only SQL call opens one. pg-analyser runs at most 6 at once per project (`PG_ANALYSER_SQL_CONCURRENCY`); lower it for a very small or busy instance. |
 | A sweep stalls on one project's API / metrics call   | Each HTTP attempt times out after 120s (`request to ... timed out after ...ms`, recorded as a collection note). Tune with `PG_ANALYSER_HTTP_TIMEOUT_MS` (ms; `0` disables). |
 
 ## Reading counter-derived findings

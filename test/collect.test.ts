@@ -947,3 +947,27 @@ describe("fetchDataApiUsage", () => {
     await expect(fetchDataApiUsage(m as any, "ref", 2, new Date(), 0)).rejects.toThrow("down");
   });
 });
+
+describe("serverMajor fallback (2026-12-01)", () => {
+  test("a failed pgSettings plane probes server_version_num; a PG17 server gets the PG17 checkpointer query", async () => {
+    const queries: string[] = [];
+    const base = fullRoutes();
+    const routes = (path: string, init?: RequestInit) => {
+      const clean = path.split("?")[0] ?? "";
+      if (clean.endsWith("/database/query/read-only")) {
+        const q = String(JSON.parse((init?.body as string) ?? "{}").query ?? "");
+        queries.push(q);
+        if (q.includes("from pg_settings"))
+          return textResponse("53300 remaining connection slots", 400);
+        if (q.includes("server_version_num")) return jsonResponse([{ v: 170006 }]);
+      }
+      return base(path, init);
+    };
+    const t = fakeTransport({ onMgmt: routes, onMetrics: okMetrics });
+    const a = await collect("ref", t, "0.0.0-test", { syncCheck: false });
+    expect(queries.some((q) => q.includes("server_version_num"))).toBe(true);
+    expect(queries.some((q) => q.includes("pg_stat_checkpointer"))).toBe(true);
+    expect(queries.some((q) => q.includes("checkpoints_timed"))).toBe(false);
+    expect(a.errors.some((e) => e.source === "sql:checkpointer")).toBe(false);
+  });
+});

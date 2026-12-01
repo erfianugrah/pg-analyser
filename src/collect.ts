@@ -592,9 +592,16 @@ export async function collect(
   // each plane's columns/views only exist at or after a major, and on an older
   // server the query would hard-error (42703/42P01) rather than fold into the
   // expected-absence path.
-  const serverMajor = Number(
+  // When the pgSettings plane failed (a transient error), ask the server
+  // directly: defaulting to 0 sent a PG17 server the pre-17 checkpointer query
+  // (42703) and silently skipped the jit and pg_stat_io planes (2026-12-01).
+  let serverMajor = Number(
     String(pgSettings.find((r) => r.name === "server_version")?.setting ?? "0").split(".")[0],
   );
+  if (!serverMajor && sqlServing) {
+    const v = await safe("sql:serverVersion", () => runner.run(QUERIES.serverVersionNum), []);
+    serverMajor = Math.floor(Number(v[0]?.v ?? 0) / 10000);
+  }
   // pg_stat_io (per-backend-type I/O) landed in PG16.
   const ioByBackend =
     serverMajor >= 16
