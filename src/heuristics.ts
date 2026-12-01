@@ -1857,7 +1857,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
     howToVerify:
       "Re-run the flagged statement with jit on vs off (SET jit = off in a session) and compare total time - if off is faster, the compile cost was not being repaid. pg_stat_statements jit_* columns should then show ~0 for it.",
     whyItMatters:
-      "JIT compilation (LLVM) makes long analytical queries faster but charges generation+emission time to EVERY execution of any query the planner estimates above jit_above_cost. On short OLTP statements the estimate can still cross the threshold (wide rows, many expressions), and then each call pays compile time it never recoups - the statement looks slow in pg_stat_statements with no I/O or lock explanation.",
+      "JIT compilation (LLVM) makes long analytical queries faster but charges compile time (generation, inlining, optimization and emission) to EVERY execution of any query the planner estimates above jit_above_cost. On short OLTP statements the estimate can still cross the threshold (wide rows, many expressions), and then each call pays compile time it never recoups - the statement looks slow in pg_stat_statements with no I/O or lock explanation.",
     remediation:
       "If the flagged statements are short OLTP queries, disable JIT for the application role (ALTER ROLE ... SET jit = off) rather than globally; if they are genuine analytics, leave it. A middle path is raising jit_above_cost so only heavy plans compile.",
     docUrl: "https://www.postgresql.org/docs/current/jit-decision.html",

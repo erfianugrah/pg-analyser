@@ -101,6 +101,17 @@ checkpoint flips an unsmoothed share to 1 for one evaluation, and with no
 window's requested proportion and only sustained WAL pressure keeps it past
 `checkpointReqFrac`.
 
+The checkpoint families keep their `pg_stat_bgwriter_checkpoints_*_total`
+names on Postgres 17+, where the counters moved to `pg_stat_checkpointer`:
+the Supabase metrics endpoint serves `pg_stat_checkpointer.num_timed` /
+`num_requested` under the old `pg_stat_bgwriter_checkpoints_{timed,req}_total`
+names (checked 2026-12-01, work-pg-analyser#39). The upstream prometheus-community
+exporter is different: on 17+ its built-in collector emits
+`pg_stat_checkpointer_num_{timed,requested}_total` and that collector is
+disabled by default (collector/pg_stat_checkpointer.go). This pack targets the
+Supabase exporter only; pointing it at an upstream exporter on 17+ leaves this
+rule silent.
+
 ### The three tunables
 
 `ALERT_WINDOW` (1h), `ALERT_RESOLUTION` (5m) and `ALERT_HOLD` (10m) are CHOSEN

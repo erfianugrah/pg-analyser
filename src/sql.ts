@@ -1522,23 +1522,25 @@ export const QUERIES = {
 
   // JIT compile time vs execution time, per statement (pg_stat_statements jit
   // fields, PG15+). JIT pays for itself on long analytics; on short OLTP
-  // queries the generation+emission time is pure overhead charged to every
-  // call. Gated on server_version >= 15 at collect time - on PG14 and earlier
+  // queries the compile time is pure overhead charged to every call. Compile
+  // time = generation + inlining + optimization + emission (all four are
+  // pg_stat_statements columns since PG15; inlining and optimization are
+  // often the larger part, review 2026-11-30 F11). Gated on server_version >= 15 at collect time - on PG14 and earlier
   // the columns do not exist and the query would 42703. App workload only.
   jitTopStatements: /* sql */ `
     select
       queryid::text as queryid,
       calls,
       round(total_exec_time::numeric, 1) as total_ms,
-      round((jit_generation_time + jit_emission_time)::numeric, 1) as jit_ms,
-      round((100 * (jit_generation_time + jit_emission_time)
+      round((jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)::numeric, 1) as jit_ms,
+      round((100 * (jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)
         / nullif(total_exec_time, 0))::numeric, 1) as pct_jit,
       left(regexp_replace(query, '\\s+', ' ', 'g'), 160) as query
     from extensions.pg_stat_statements
     where jit_functions > 0
       and ${APP_QUERY}
       and query !~* '${NOT_APP_STATEMENT}'
-    order by (jit_generation_time + jit_emission_time) desc
+    order by (jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time) desc
     limit 10`,
 
   // Checkpoint counters, PG17+ shape: the checkpointer stats moved out of
