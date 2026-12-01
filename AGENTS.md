@@ -135,6 +135,17 @@ of planes, so a superuser `--db-url` reaches that data directly):
   server-log tail/restart reads with ONE `sqlPrivileges` note naming the role
   (2026-11-23). pg_ls_logdir and pg_ls_waldir still run for it
   (pg_monitor). A failed or empty probe falls back to attempting both.
+  Temporary read-only role (work-pg-analyser#16, emulated 2026-12-01 on
+  `supabase/postgres:17.11.0.004`): a login role in `pg_monitor` +
+  `pg_read_all_data` gets every SQL plane the `supabase_admin` run gets -
+  all `pg_stat_statements` rows with full query text (147 of 147) - except
+  `pg_hba_file_rules` (skipped with the `sqlPrivileges` note) and server-log
+  reads (`pg_read_file`; that container logs to stderr, so log reads were
+  unavailable to both roles and are untested here). The report footer then
+  says "SQL over --db-url (not a superuser ...)" instead of "superuser SQL".
+  Not checked: the grants and lifetime of a platform-issued temporary role;
+  the emulated no-PAT run took 2.2 s, so expiry matters mainly for long
+  `--all` sweeps.
 - **Genuinely NOT reachable via SQL** (platform/infra, correctly left null/[]):
   service health, disk provisioning (size/IOPS/type), pooler CONFIG (Supavisor),
   GoTrue authConfig, network restrictions (cloud firewall), edge functions,

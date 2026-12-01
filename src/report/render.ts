@@ -1227,8 +1227,13 @@ export function render(
           : `Project status <b>${esc(m.status)}</b>. Runtime diagnostics (queries, metrics, health) are unavailable; only static config was collected.`
       } Empty sections below mean "not collected", not "clean".</p>`
     : "";
+  // A --db-url role that is not a superuser (an Admin Studio temporary
+  // read-only role, work-pg-analyser#16) records an sqlPrivileges note.
+  const dbSql = a.errors.some((e) => e.source === "sqlPrivileges")
+    ? "SQL over --db-url (not a superuser: pg_hba and server-log reads skipped)"
+    : "superuser SQL (--db-url)";
   const noPatFooter = noPat
-    ? `<p class=meta>No-PAT mode: diagnostics via superuser SQL (--db-url)${a.trends.length ? " + Grafana trends" : ""}; advisors via the self-hosted splinter lints. Management-API planes (compute/disk provisioning, backups, pooler config, point-in-time metrics, edge/API analytics) were not collected - absent sections mean "not available in this mode", not "clean".</p>`
+    ? `<p class=meta>No-PAT mode: diagnostics via ${dbSql}${a.trends.length ? " + Grafana trends" : ""}; advisors via the self-hosted splinter lints. Management-API planes (compute/disk provisioning, backups, pooler config, point-in-time metrics, edge/API analytics) were not collected - absent sections mean "not available in this mode", not "clean".</p>`
     : "";
 
   const diskLine = disk
@@ -1972,8 +1977,8 @@ ${navSidebar(nav)}
 ${sections}
 <p class=meta style="margin-top:32px">Data sources: ${
     m.managementApi === false
-      ? `superuser SQL (--db-url) and the self-hosted splinter advisors${a.trends.length ? " + Grafana trends" : ""} (no-PAT mode)`
-      : `the Supabase Management API, ${m.sqlSource === "superuser" ? "superuser SQL (--db-url)" : "read-only SQL"}, and the project metrics endpoint`
+      ? `${dbSql} and the self-hosted splinter advisors${a.trends.length ? " + Grafana trends" : ""} (no-PAT mode)`
+      : `the Supabase Management API, ${m.sqlSource === "superuser" ? dbSql : "read-only SQL"}, and the project metrics endpoint`
   }.</p>
 ${noPatFooter}
 </main>

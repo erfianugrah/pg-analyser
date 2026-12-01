@@ -832,6 +832,18 @@ describe("render", () => {
     expect(html).toContain('not "clean"');
   });
 
+  test("no-PAT with a non-superuser --db-url role says so instead of 'superuser SQL'", () => {
+    // work-pg-analyser#16: a temporary read-only role (pg_monitor +
+    // pg_read_all_data) records an sqlPrivileges note.
+    const meta = { ...fixture().meta, status: "unknown", managementApi: false };
+    const ro = render(
+      fixture({ meta, errors: [{ source: "sqlPrivileges", message: "not a superuser" }] }),
+    );
+    expect(ro).toContain("SQL over --db-url (not a superuser");
+    expect(ro).not.toContain("superuser SQL (--db-url)");
+    expect(render(fixture({ meta }))).toContain("superuser SQL (--db-url)");
+  });
+
   test("no-PAT + unreachable DB: still a top alert banner", () => {
     const a = fixture({ meta: { ...fixture().meta, status: "unknown", managementApi: false } });
     a.errors = [{ source: "sql:dbSize", message: "connection refused" }];
