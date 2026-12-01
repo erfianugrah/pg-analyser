@@ -152,6 +152,15 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   CLI). With a superuser `--db-url`, self-hosted `splinter.sql` runs as a
   fallback when the hosted advisor endpoint 400s, and is the sole advisor source
   in no-PAT mode
+- **Data API surface** - the relations `anon` and `authenticated` can reach in
+  the schemas PostgREST exposes (`/v1/projects/{ref}/postgrest`, of which only
+  `db_schema` is kept), the exposed ones that served no successful
+  `/rest/v1/` request in the last 7 days of `edge_logs` (one logs query per
+  day), and, once 10 or more turn up, names that never got a success: existing
+  relations answering 401/403 (the code tells the caller the table exists)
+  and unknown names answering 404. Without a PAT the exposed schemas are
+  assumed to be Supabase's default (`public`, `graphql_public`, said in the
+  finding) and the usage half is skipped
 - **Read-only SQL** - `pg_stat_statements` outliers + most-frequent queries
   (keyed by `queryid` for cross-run regression tracking), **per-query I/O depth**
   (temp-file spill, disk-read miss, latency variance), global + **per-table I/O
@@ -320,6 +329,14 @@ access instead:
 PG_ANALYSER_DB_URL='postgresql://supabase_admin:...@...pooler.supabase.com:6543/postgres' \
   bun run src/index.ts analyze --ref <ref>
 ```
+
+With a single `--ref`, `analyze`, `snapshot` and `full` refuse a lone
+connstring whose project ref (pooler `role.<ref>` username, `<ref>.supabase.co`
+host, or the config entry's `ref`) differs from `--ref`, instead of filing
+another project's SQL under it. A connstring with no derivable ref (any
+non-Supabase Postgres) takes `--ref` as its ref, so that check cannot catch it.
+Runs with several `--ref` never use a lone connstring. Bun also loads `./.env`,
+so a `PG_ANALYSER_DB_URL` (or legacy `SBPERF_DB_URL`) there counts.
 
 This unlocks all schemas, real `inspect`-depth diagnostics, multiple/non-Supabase
 databases, and (via `pg_stat_statements_reset()`) true query windows. It also

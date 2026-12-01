@@ -258,6 +258,15 @@ src/
                  note for that expected absence.
   apikeys.ts     apiKeysPath (reveal=true) + metricsSecretKey (monitoring_metrics
                  preferred, service_role fallback) shared by transport + scraper
+  dataapi.ts     Data API surface (work-pg-analyser#15): fetchDataApiUsage (7
+                 one-day /analytics/endpoints/logs queries, one retry each; any
+                 window failing twice fails the plane, never a partial history),
+                 dataApiSurface + dataApiFindings (exposed / unused / names with
+                 no success: existing ones answering 401/403, unknown ones 404,
+                 finding at >= 10). Exposed schemas come from Management.postgrestSchemas
+                 (no PAT: Supabase's default assumed and said in the finding),
+                 whose zod schema keeps db_schema only: the endpoint also returns
+                 the legacy JWT secret, never store or print that response.
   transport.ts   Transport interface + DirectTransport (auth + retry). fetchRetry
                  times out EACH attempt via AbortSignal.timeout:
                  PG_ANALYSER_HTTP_TIMEOUT_MS, default 120000, 0 disables (Bun's
@@ -279,6 +288,11 @@ src/
                  pg-analyser.databases.json); refFromConnstring auto-derives the
                  Supabase ref (pooler role.ref / db.<ref> host). `full` sweeps
                  targets -> per-DB reports + index; `snapshot` records each.
+                 singleTargetFor: with a single --ref, analyze/snapshot/full
+                 refuse a lone target whose derived or configured ref differs
+                 (an ambient .env connstring once filed another project's SQL
+                 under --ref); a connstring with no derivable ref takes --ref
+                 and passes; multi-ref runs never use a lone target.
   sql.ts         the perf query set - superset of `supabase inspect db`:
                  pg_stat_statements (by time + calls, WITH queryid for cross-
                  snapshot query identity that powers `diff`; PLUS queryIoStats -
