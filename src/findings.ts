@@ -1,5 +1,5 @@
 import { appRows, isAppSchema } from "./appschema.ts";
-import { bloatRewriteNote } from "./bloatnote.ts";
+import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
 import { dataApiFindings } from "./dataapi.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
 import { clientCacheNote, clientWriteFinding } from "./iostats.ts";
@@ -2598,6 +2598,7 @@ export function deriveFindings(a: Analysis): Finding[] {
       evidence: joinEvidence(
         churnNote(exactBloat.name),
         bloatRewriteNote(exactBloat.row, "measured"),
+        bloatToastNote(exactBloat.row),
       ),
       ...meta("table_bloat"),
     });

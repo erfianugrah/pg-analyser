@@ -5356,6 +5356,41 @@ describe("table_bloat evidence: dead tuples and dropped columns", () => {
     expect(f?.evidence).toContain("reclaimable figure is a floor");
     expect(f?.evidence).toContain("n_dead_tup 0");
   });
+
+  test("measured bloat splits heap and TOAST when the TOAST relation was measured (work-pg-analyser#45)", () => {
+    const a = base();
+    // shape of a real run: heap 12.9 GB with 9.0 GB free, TOAST 25.3 GB with 15.9 GB free
+    a.sql.bloatExact = [
+      {
+        name: "public.events",
+        total_bytes: 12_865_183_744,
+        heap_reclaimable_bytes: 8_967_106_512,
+        toast_bytes: 25_308_389_376,
+        toast_reclaimable_bytes: 15_918_935_580,
+        reclaimable_bytes: 24_886_042_092,
+        reclaimable: "23 GB",
+        dropped_cols: 0,
+        dead_tuples: 0,
+      },
+    ];
+    const f = bloat(a);
+    expect(f?.title).toContain("~23 GB reclaimable on public.events");
+    expect(f?.evidence).toContain("heap 8,552 MB of 12,269 MB");
+    expect(f?.evidence).toContain("TOAST 15,181 MB of 24,136 MB");
+  });
+
+  test("measured bloat from an analysis without the TOAST columns: no split claim", () => {
+    const a = base();
+    a.sql.bloatExact = [
+      {
+        name: "public.docs",
+        reclaimable_bytes: 2_000_000_000,
+        reclaimable: "1907 MB",
+        dead_tuples: 0,
+      },
+    ];
+    expect(bloat(a)?.evidence).not.toContain("TOAST");
+  });
 });
 
 describe("Analysis back-compat: planes added 2026-12-02", () => {

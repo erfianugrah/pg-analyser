@@ -68,3 +68,23 @@ export function bloatRewriteNote(
         : "";
   return `${facts}${action}${scope}`.trim() || undefined;
 }
+
+const mb = (n: number): string => `${fmt(n / (1024 * 1024))} MB`;
+
+/**
+ * Heap vs TOAST split for a measured (pgstattuple_approx) row
+ * (work-pg-analyser#45): a table's large values live in its TOAST relation,
+ * which can hold more free space than the heap (a real run: heap 9.0 of
+ * 12.9 GB free, TOAST 15.9 of 25.3 GB). Rows collected before the split
+ * columns existed carry no toast_* cells and get no note.
+ */
+export function bloatToastNote(row: SqlRow | undefined): string | undefined {
+  if (!row) return undefined;
+  const toast = cell(row.toast_bytes);
+  const toastFree = cell(row.toast_reclaimable_bytes);
+  const heap = cell(row.total_bytes);
+  const heapFree = cell(row.heap_reclaimable_bytes);
+  if (toast == null || toastFree == null || toast <= 0) return undefined;
+  const heapPart = heap != null && heapFree != null ? `heap ${mb(heapFree)} of ${mb(heap)}, ` : "";
+  return `Reclaimable by relation (pgstattuple_approx): ${heapPart}TOAST ${mb(toastFree)} of ${mb(toast)}.`;
+}

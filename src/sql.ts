@@ -692,31 +692,53 @@ export const QUERIES = {
   // tables. `_approx` uses the visibility map to skip all-visible pages, so it
   // is cheap on a well-vacuumed table; the top-N-then-scan shape (limit BEFORE
   // the lateral) ensures pgstattuple runs on just those N tables, not all.
+  // Ranked by heap + TOAST (pg_table_size), and the TOAST relation is measured
+  // too (work-pg-analyser#45): large values live there, and a real table had
+  // 15.9 GB free in its TOAST against 9.0 GB in the heap.
   bloatExact: /* sql */ `
     with big as (
-      select c.oid, n.nspname, c.relname
+      select c.oid, c.reltoastrelid, n.nspname, c.relname
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       where c.relkind = 'r'
         and n.nspname not in ('pg_catalog', 'information_schema')
-        and pg_relation_size(c.oid) >= 100 * 1024 * 1024
-      order by pg_relation_size(c.oid) desc
+        and pg_table_size(c.oid) >= 100 * 1024 * 1024
+      order by pg_table_size(c.oid) desc
       limit 5
+    ), measured as (
+      select big.*, s.table_len, s.dead_tuple_percent, s.dead_tuple_len,
+        s.approx_free_percent, s.approx_free_space,
+        t.table_len as toast_len,
+        (t.dead_tuple_len + t.approx_free_space)::bigint as toast_reclaimable
+      from big
+      cross join lateral pgstattuple_approx(big.oid) s
+      -- called in a select list behind the WHERE, so a TOAST-less table
+      -- (reltoastrelid 0) never reaches pgstattuple_approx (in FROM it did:
+      -- "could not open relation with OID 0"); OFFSET 0 keeps the subquery
+      -- from being flattened, which would call the function once per column
+      left join lateral (
+        select (x.s).table_len, (x.s).dead_tuple_len, (x.s).approx_free_space
+        from (select pgstattuple_approx(big.reltoastrelid) as s
+              where big.reltoastrelid <> 0 offset 0) x
+      ) t on true
     )
     select
       nspname || '.' || relname as name,
-      s.table_len as total_bytes,
-      round(s.dead_tuple_percent::numeric, 1) as dead_pct,
-      s.dead_tuple_len as dead_bytes,
-      round(s.approx_free_percent::numeric, 1) as free_pct,
-      s.approx_free_space as free_bytes,
-      (s.dead_tuple_len + s.approx_free_space)::bigint as reclaimable_bytes,
-      pg_size_pretty((s.dead_tuple_len + s.approx_free_space)::bigint) as reclaimable,
+      table_len as total_bytes,
+      round(dead_tuple_percent::numeric, 1) as dead_pct,
+      dead_tuple_len as dead_bytes,
+      round(approx_free_percent::numeric, 1) as free_pct,
+      approx_free_space as free_bytes,
+      (dead_tuple_len + approx_free_space)::bigint as heap_reclaimable_bytes,
+      toast_len as toast_bytes,
+      toast_reclaimable as toast_reclaimable_bytes,
+      (dead_tuple_len + approx_free_space + coalesce(toast_reclaimable, 0))::bigint as reclaimable_bytes,
+      pg_size_pretty((dead_tuple_len + approx_free_space + coalesce(toast_reclaimable, 0))::bigint) as reclaimable,
       -- pgstattuple counts a dropped column's bytes as LIVE tuple data, so
       -- reclaimable is a floor on what a rewrite frees when dropped_cols > 0.
-      (select count(*) from pg_attribute a where a.attrelid = big.oid and a.attisdropped) as dropped_cols,
-      (select st.n_dead_tup from pg_stat_all_tables st where st.relid = big.oid) as dead_tuples
-    from big, lateral pgstattuple_approx(big.oid) s
+      (select count(*) from pg_attribute a where a.attrelid = measured.oid and a.attisdropped) as dropped_cols,
+      (select st.n_dead_tup from pg_stat_all_tables st where st.relid = measured.oid) as dead_tuples
+    from measured
     order by reclaimable_bytes desc`,
 
   // Read-heavy vs write-heavy profile per table (blocks read vs write tuples).
