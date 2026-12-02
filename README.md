@@ -174,8 +174,16 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   **invalid indexes** (failed CONCURRENTLY builds), **top WAL-generating
   statements** (write-amplification attribution), **visibility-map readiness**
   (index-only-scan efficiency), replication-slot lag, connection state + per-role
-  usage, and **point-in-time contention** (locks, blocking, long-running +
-  idle-in-transaction backends, captioned as snapshots)
+  usage, **point-in-time contention** (locks, blocking, long-running +
+  idle-in-transaction backends, captioned as snapshots), **table write churn**
+  (writes per live row per day over the table-counter window, with
+  delete-and-reinsert and no-op-upsert hints; the window comes from
+  `pg_stat_database.stats_reset` only), **statement_timeout headroom**
+  (`pg_stat_statements` max/mean against the effective timeout of the role that
+  ran each statement, from `pg_db_role_setting` precedence), and on PG16+
+  **`pg_stat_io`** (client backends' share of shared-buffer relation writes vs
+  the background writer and checkpointer, with `maxwritten_clean`; the
+  ordinary-query hit ratio and bulkread share added to the cache-hit finding)
 - **Lock-contention detection** - a lock-queue cascade (a DDL statement queued
   behind long readers, then every new reader queued behind the waiting DDL,
   because Postgres grants locks in queue order) is transient and invisible to a
@@ -190,8 +198,13 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
       timeout-cancellations, buckets them per minute, and scores the worst
       10-minute window (with the contended relation named). A probe first
       confirms the logs are readable, how far back they reach, and which node
-      served them; reads are bounded (<=4 MB/file, <=20 MB/run) and compressed
-      rotations are skipped. **Privacy: only parsed counts and reconstructed,
+      served them; the lock-wave tail reads are bounded (<=4 MB/file, <=20
+      MB/run) and compressed rotations are skipped. A second pass reads every
+      uncompressed file newest-first in 16 MB windows (<=256 MB/run), filtered
+      server-side to restart, freeze-warning and statement-timeout-cancellation
+      lines; cancellations are kept as counts per day and role (finding
+      `statement_timeout_cancellations`, folded into
+      `statement_timeout_headroom`). **Privacy (lock-wave parser): only parsed counts and reconstructed,
       literal-free sample phrases are stored, plus a bounded set of per-event
       metadata (relation, pid, application/user names, holders, queue and wait
       duration) - never raw log text or query literals**. Raw log query text cannot
@@ -361,9 +374,12 @@ written to `analysis.json` (only which tier was used).
 
 The superuser tier also enables checks the read-only user is denied: `pg_wal`
 directory size (`pg_ls_waldir`), `pg_hba` weak-auth rules, measured reclaimable
-bloat (`pgstattuple_approx` on the 5 largest tables of 100 MB or more, only when
-the `pgstattuple` extension is already installed; dead tuples are exact, free
-space approximate), and opt-in **data-integrity** via `--amcheck`:
+bloat (`pgstattuple_approx` on the 5 largest tables by heap + TOAST of 100 MB or
+more, measuring the TOAST relation too, only when the `pgstattuple` extension is
+already installed; dead tuples are exact, free space approximate; the finding
+adds `n_dead_tup` and dropped columns and, with ~0 dead tuples, says only a
+rewrite reclaims it - pg_repack, VACUUM FULL, or on PG19+ the built-in
+`REPACK (CONCURRENTLY)`), and opt-in **data-integrity** via `--amcheck`:
 
 ```bash
 pg-analyser analyze --ref <ref> --db-url "$C" --amcheck        # bt_index_check (light, AccessShareLock)

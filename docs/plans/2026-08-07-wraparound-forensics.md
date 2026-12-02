@@ -1,6 +1,6 @@
 # Wraparound forensics - implementation plan
 
-**Status (stocktake 2026-12-02 after 086ae12, plan scope unchanged): SHIPPED.** Holder planes, absolute-headroom
+**Status (stocktake 2026-12-02 after a51cef8, plan scope unchanged; the log grep gained the statement-timeout line): SHIPPED.** Holder planes, absolute-headroom
 severity, projection, freeze-log parsing and the report section landed in
 afd22fe, 1bf505b, c1a1d9e; the `acceptance/a1`-`a9` contract passes. The
 checkboxes below were never ticked as work landed; the code and the acceptance

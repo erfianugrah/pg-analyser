@@ -431,7 +431,9 @@ src/
                  delta calls/total/blocks read, idle statements, reset
                  fallback) + headline scalar deltas. renderDiffText for CLI.
   bloatnote.ts   table_bloat evidence: n_dead_tup + dropped columns and what
-                 they mean for the fix (vacuum vs rewrite).
+                 they mean for the fix (vacuum vs rewrite; on server_version
+                 >= 19 also the built-in REPACK (CONCURRENTLY)), plus the
+                 heap/TOAST split of a measured row.
   heuristics.ts  evergreen THRESHOLDS + per-finding metadata (whyItMatters,
                  howToVerify, remediation, optional sql, docUrl) attached to each
                  Finding by meta(); the deterministic report's what/why/how/verify.
@@ -859,8 +861,10 @@ database, read-only):
   (n_dead_tup 0, attisdropped = 1) and went to 729,088 bytes after VACUUM
   FULL. The pg_stats bloat estimate sizes the table from live columns, so
   those bytes read as bloat: on the real run 9.2 GB estimated on a table with
-  n_dead_tup 0 and one dropped vector column. `bloat` / `bloatExact` rows now
-  carry `dropped_cols`, `dead_tuples` (and `live_tuples`); the card says
+  n_dead_tup 0 and one dropped vector column. `bloat` rows carry
+  `dropped_cols`, `dead_tuples` and `live_tuples`; `bloatExact` rows carry
+  the first two only (work-pg-analyser#48), so a measured row's note never
+  says "against N live"; the card says
   vacuum will not help when dead tuples are ~0. pgstattuple counts the
   dropped bytes as live tuple data, so a measured figure is a floor. (That
   pg_repack rebuilds from live columns only is recalled from its design,
@@ -907,9 +911,14 @@ database, read-only):
   timeout (68-80%), a sibling refresh cancelled most hours.
 - **Table write churn** (work-pg-analyser#46, `QUERIES.tableChurn`,
   `src/tablechurn.ts`): `pg_stat_user_tables` n_tup_ins + n_tup_upd +
-  n_tup_del over n_live_tup over the stats window days. Counters are
-  cumulative since the stats reset, so the rate needs `statsWindowDays`; a
-  report without one skips. Thresholds come from a 12-day window: a refresh
+  n_tup_del over n_live_tup over the TABLE-counter window days
+  (`parseIntervalDays(sql.tableStatsResetAge)` at the findings.ts call
+  site, never `statsWindowDays`, whose pg_stat_statements fallback dated
+  12 days of table counters 15 minutes old on a live run; shared-helper fix
+  is work-pg-analyser#47). `pg_stat_database.stats_reset` NULL = window
+  unknown: tables at >= churnPerRowPerDay x minStatsWindowDays (35)
+  cumulative writes per row are listed low with no rate. The SQL also
+  prefilters at >= 5 cumulative writes per row. Thresholds come from a 12-day window: a refresh
   deleting and re-inserting a 1.1M-row table (84.6M inserts, 83.5M deletes,
   153 writes per row, 12.7 per day), a 21.7k-row table with 1.94M updates
   (90 per row, 7.5 per day), a 13.8k-row table with 0.99M updates (72 per row,

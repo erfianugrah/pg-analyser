@@ -1,6 +1,6 @@
 # Transport timeout + quoted pgss schema - implementation plan
 
-**Status (2026-10-13; reviewed 2026-12-01 after 88aa7f4, 2026-12-02 after 086ae12: plan scope unchanged): SHIPPED (commits: see git log).** Covers
+**Status (2026-10-13; reviewed 2026-12-01 after 88aa7f4, 2026-12-02 after a51cef8: plan scope unchanged): SHIPPED (commits: see git log).** Covers
 two board cards (pgss schema, p1; fetchRetry, p2). Dry-run verified against 80a045f (see "Dry-run status" at
 the end); executed on ea0e837 with the same sensor counts (1011 -> 1013 ->
 1016 -> 1021 pass, 0 fail). Tasks 2 and 3 ship as one commit (they rewrite
