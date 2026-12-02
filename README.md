@@ -59,7 +59,7 @@ Two run-comparison commands work over a pair of report dirs (or the two most
 recent history-store snapshots via `--ref`):
 
 ```bash
-bun run src/index.ts diff  ./reports/before ./reports/after   # findings delta + per-queryid regressions
+bun run src/index.ts diff  ./reports/before ./reports/after   # findings delta + per-queryid window deltas (calls, window mean, blocks read; statements not called in the window)
 bun run src/index.ts diff  --ref <ref>                         # same, over the two latest snapshots
 bun run src/index.ts check ./reports/myproject --fail-on high  # CI gate: exit 1 if findings breach the threshold
 #   --category Performance|Security|Capacity   scope the gate to one category
@@ -111,7 +111,7 @@ bun run src/index.ts full --all [--org <organization_id>]
 some projects, `full --all` auto-upgrades any project whose ref matches a
 connstring (`--db-config` / `--db-url` / `PG_ANALYSER_DB_URL` / an auto-loaded
 `./pg-analyser.databases.json`) to the **superuser SQL tier** - unlocking WAL-dir
-size, `pg_hba` weak-auth, exact bloat, and `--amcheck` - while the PAT still
+size, `pg_hba` weak-auth, measured bloat (`pgstattuple_approx`), and `--amcheck` - while the PAT still
 enumerates projects and serves the API planes + metrics. Projects without a
 connstring stay on the PAT read-only tier. The run header reports the split.
 
@@ -194,8 +194,10 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
       rotations are skipped. **Privacy: only parsed counts and reconstructed,
       literal-free sample phrases are stored, plus a bounded set of per-event
       metadata (relation, pid, application/user names, holders, queue and wait
-      duration) - never raw log text or query literals**. Raw query text cannot
-      reach `analysis.json`; application and user names remain visible.
+      duration) - never raw log text or query literals**. Raw log query text cannot
+      reach `analysis.json` through this parser (pg_stat_statements text, cut to
+      160 chars, is stored elsewhere in it); application and user names remain
+      visible.
     - **Retrospective from metrics** (`contention_episode`) - a mass-cancellation
       event is a synchronized burst of transaction rollbacks, active backends,
       and share-lock counts. The 30-day trend panels average a 10-minute event
@@ -358,8 +360,10 @@ endpoint. The connstring is a secret - it's read from the flag/env and never
 written to `analysis.json` (only which tier was used).
 
 The superuser tier also enables checks the read-only user is denied: `pg_wal`
-directory size (`pg_ls_waldir`), `pg_hba` weak-auth rules, exact reclaimable
-bloat (`pgstattuple`), and opt-in **data-integrity** via `--amcheck`:
+directory size (`pg_ls_waldir`), `pg_hba` weak-auth rules, measured reclaimable
+bloat (`pgstattuple_approx` on the 5 largest tables of 100 MB or more, only when
+the `pgstattuple` extension is already installed; dead tuples are exact, free
+space approximate), and opt-in **data-integrity** via `--amcheck`:
 
 ```bash
 pg-analyser analyze --ref <ref> --db-url "$C" --amcheck        # bt_index_check (light, AccessShareLock)
