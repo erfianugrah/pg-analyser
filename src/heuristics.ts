@@ -445,11 +445,11 @@ const AWS_EBS_IO = "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-io-char
 const AWS_EC2_BURST =
   "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html";
 // Supabase actionable how-tos reused as primary fix links across findings.
-const SB_DISK_IO = "https://supabase.com/docs/guides/troubleshooting/exhaust-disk-io";
+const SB_DISK_IO = "https://supabase.com/kb/troubleshooting/exhaust-disk-io";
 const SB_MEM_SWAP =
-  "https://supabase.com/docs/guides/troubleshooting/memory-and-swap-usage-explained-aPNgm0";
+  "https://supabase.com/kb/troubleshooting/memory-and-swap-usage-explained-aPNgm0";
 const SB_COMPUTE_DISK = "https://supabase.com/docs/guides/platform/compute-and-disk";
-const SB_DEBUG_PERF = "https://supabase.com/docs/guides/database/debugging-performance";
+const SB_DEBUG_PERF = "https://supabase.com/docs/guides/api/query-plans";
 const SB_PG_REPACK = "https://supabase.com/docs/guides/database/extensions/pg_repack";
 // PostgreSQL manual (tier-"mechanism").
 const PG = "https://www.postgresql.org/docs/current/";
@@ -634,7 +634,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
     whyItMatters:
       "The Performance Advisor runs Postgres's own lint set. Each entry is a concrete cost already in the query plan - an unindexed foreign key, a per-row RLS re-evaluation, the write overhead of an unused index - that stays until the named object changes.",
     remediation: "Open the Performance Advisor for the full finding + affected objects.",
-    docUrl: "https://supabase.com/docs/guides/database/database-advisors",
+    docUrl: "https://supabase.com/docs/guides/observability/advisors",
     reviewed: R,
   },
   advisor_security: {
@@ -644,7 +644,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
     whyItMatters:
       "The Security Advisor flags objects reachable in a way you probably didn't intend - a table with no RLS policy, a function with a mutable search_path, an extension in a public schema. Each is an access path, not a style nit, and it stays open until the object is changed.",
     remediation: "Open the Security Advisor for the full finding + affected objects.",
-    docUrl: "https://supabase.com/docs/guides/database/database-advisors",
+    docUrl: "https://supabase.com/docs/guides/observability/advisors",
     reviewed: R,
   },
 
@@ -728,7 +728,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "An index never scanned is still maintained on every INSERT/UPDATE/DELETE - pure write amplification plus wasted storage you pay for, with zero read benefit.",
     remediation:
       "Confirm the index does not back an occasional feature, then DROP INDEX CONCURRENTLY IF EXISTS ... (no table lock). Each unused index is write overhead for zero read benefit.",
-    docUrl: "https://supabase.com/docs/guides/database/database-advisors?lint=0005_unused_index",
+    docUrl: "https://supabase.com/docs/guides/observability/advisors?lint=0005_unused_index",
     reviewed: R,
   },
   duplicate_index: {
@@ -741,7 +741,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "Identical indexes each pay full write-maintenance cost and consume storage for no additional read benefit - redundant compute and disk spend on every write.",
     remediation:
       "Keep one copy and DROP INDEX CONCURRENTLY IF EXISTS the redundant duplicate(s) (no table lock) - two+ indexes share an identical definition, so each extra copy is write overhead for zero read benefit.",
-    docUrl: "https://supabase.com/docs/guides/database/database-advisors?lint=0009_duplicate_index",
+    docUrl: "https://supabase.com/docs/guides/observability/advisors?lint=0009_duplicate_index",
     reviewed: R,
   },
   rls_col_unindexed: {
@@ -2122,7 +2122,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "One statement accounting for a large share of all database time is the single biggest tuning win: cutting it frees the most CPU and I/O for everything else. It is the headline the per-signal findings (spill, seq scan, variance) miss - they flag symptoms, this names the biggest time sink.",
     remediation:
       "Profile the statement with EXPLAIN (ANALYZE, BUFFERS): add the missing index, avoid SELECT * / de-TOAST, reduce call frequency (cache or batch an N+1), or rewrite the plan. Use the Query Performance report (Advisors > Query Performance) to track its share over time.",
-    docUrl: "https://supabase.com/docs/guides/database/debugging-performance",
+    docUrl: "https://supabase.com/docs/guides/api/query-plans",
     refs: [
       {
         tier: "fix",
@@ -2141,7 +2141,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "A query servicing most of its buffer reads from disk (low cache-hit for THIS statement) is the per-query complement to the global cache-hit ratio: even on a healthy overall ratio, one cold-reading query drives disk IOPS and tail latency. It usually means a seq scan over a table that doesn't fit in cache, or a missing index forcing wide heap reads.",
     remediation:
       "EXPLAIN (ANALYZE, BUFFERS) the query and cut the pages it touches: add a selective index so it reads an index instead of scanning the heap, narrow the columns to avoid de-TOASTing, or (if the hot set genuinely exceeds RAM) size up the compute tier for a larger shared_buffers.",
-    docUrl: "https://supabase.com/docs/guides/database/debugging-performance",
+    docUrl: "https://supabase.com/docs/guides/api/query-plans",
     reviewed: R,
   },
   public_bucket: {
@@ -2342,7 +2342,7 @@ VACUUM (FREEZE, VERBOSE, ANALYZE) <schema>.<oldest_table>;`,
       "A dead scrape takes every other rule no-data at once - the dashboard reads green while the project is unwatched. The usual cause is a rotated or expired credential: the endpoint answers 401 and the target flips to down.",
     remediation:
       "Read the target's last error on Prometheus' Status > Targets page. A 401 means the credential rotated - update the scrape job's basic-auth password. Confirm by hand: curl -u service_role:<key> https://<ref>.supabase.co/customer/v1/privileged/metrics should return 200.",
-    docUrl: "https://supabase.com/docs/guides/monitoring-and-debugging/metrics",
+    docUrl: "https://supabase.com/docs/guides/observability/metrics",
     reviewed: R,
   },
 };
