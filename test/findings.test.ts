@@ -5239,9 +5239,11 @@ describe("pg_stat_io: client backend writes + ordinary-query cache ratio", () =>
     expect(ev).toContain("defaults are 100 / 2.0 / 200ms");
   });
 
-  test("a short stats window caps it at low and carries the caveat", () => {
+  test("a short shared-stats window caps it at low and carries the caveat", () => {
     const a = withIo();
-    a.sql.tableStatsResetAge = "1 day 02:00:00";
+    // the shared I/O window (pg_stat_bgwriter.stats_reset), not the table one
+    a.meta.collectedAt = "2026-12-02T12:00:00Z";
+    a.sql.bgwriter = [{ ...a.sql.bgwriter[0], stats_reset: "2026-12-01 10:00:00+00" }];
     const f = writes(a);
     expect(f?.severity).toBe("low");
     expect(f?.evidence).toContain("Low confidence");
@@ -5471,5 +5473,59 @@ describe("timeout headroom and write churn wiring (work-pg-analyser#46)", () => 
     expect(f.some((x) => x.heuristicId === "statement_timeout_headroom")).toBe(false);
     expect(f.some((x) => x.heuristicId === "statement_timeout_cancellations")).toBe(false);
     expect(f.some((x) => x.heuristicId === "table_write_churn")).toBe(false);
+  });
+});
+
+describe("findings read the window of their own counter family (work-pg-analyser#47)", () => {
+  const timeoutRow: SqlRow = {
+    queryid: "1",
+    role: "api_role",
+    calls: 1800,
+    mean_ms: 44_100,
+    max_ms: 48_200,
+    timeout_ms: 60_000,
+    timeout_src: "role",
+    rpc_fn: null,
+    query: "select app.refresh_events()",
+  };
+  const headroom = (tableAge: string | null, stmtAge: string | null) => {
+    const a = base();
+    a.sql.tableStatsResetAge = tableAge;
+    a.sql.statsResetAge = stmtAge;
+    a.sql.timeoutRisk = [timeoutRow];
+    return deriveFindings(a).find((x) => x.heuristicId === "statement_timeout_headroom");
+  };
+
+  test("statement_timeout_headroom is capped by a fresh pg_stat_statements, not by old table counters", () => {
+    const f = headroom("12 days", "00:15:00");
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("pg_stat_statements has only accumulated");
+  });
+
+  test("statement_timeout_headroom is not capped by fresh table counters when pg_stat_statements is old", () => {
+    expect(headroom("02:00:00", "12 days")?.severity).toBe("med");
+  });
+
+  test("client_backend_writes_high is capped by a fresh shared-stats reset, not by old table counters", () => {
+    const a = base();
+    a.meta.collectedAt = "2026-12-02T12:15:00Z";
+    a.sql.tableStatsResetAge = "12 days";
+    a.sql.statsResetAge = "12 days";
+    a.sql.ioByBackend = [
+      { backend_type: "client backend", writes: 96_000_000, rel_normal_writes: 96_000_000 },
+      { backend_type: "background writer", writes: 91_000_000, rel_normal_writes: 91_000_000 },
+      { backend_type: "checkpointer", writes: 43_000_000, rel_normal_writes: 43_000_000 },
+    ];
+    a.sql.bgwriter = [
+      {
+        buffers_clean: 91_000_000,
+        maxwritten_clean: 671_249,
+        buffers_alloc: 1,
+        stats_reset: "2026-12-02 12:00:00+00",
+      },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "client_backend_writes_high");
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("shared I/O statistics have only accumulated");
   });
 });

@@ -219,9 +219,12 @@ Concrete facts:
   counter - and every `last_vacuum`/`last_analyze` timestamp - when it starts
   from an unclean shutdown, a crash, a base backup or point-in-time recovery
   (docs: monitoring-stats, "Statistics Collection Configuration"); pg_upgrade
-  before v18 does not carry them either. `statsWindowDays()` (pg_stat_database
-  reset age, else pg_stat_statements age) dates that window; every counter-derived
-  finding is relative to it, and `never`/`0 live rows` claims must be read as
+  before v18 does not carry them either. `src/statswindow.ts` dates each counter
+  family separately (work-pg-analyser#47): table counters by
+  pg_stat_database.stats_reset (else the pg_stat_statements age, marked
+  inexact), statement findings by pg_stat_statements_info, pg_stat_io findings
+  by pg_stat_bgwriter.stats_reset; every counter-derived finding is relative to
+  its own window, and `never`/`0 live rows` claims must be read as
   "since then". Measured 2026-09-03 on a hosted project: a 10-day window made
   20+ busy tables read as "never vacuumed".
 - Supabase's own heuristic: if live vs dead differ by **more than 2x**, autovacuum

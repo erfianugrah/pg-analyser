@@ -430,6 +430,11 @@ src/
                  cumulative mean, when counters are comparable - diffwindow.ts:
                  delta calls/total/blocks read, idle statements, reset
                  fallback) + headline scalar deltas. renderDiffText for CLI.
+  statswindow.ts per-family stats windows and caveats (work-pg-analyser#47):
+                 tableWindow (exact from pg_stat_database.stats_reset, else
+                 the pgss age marked inexact), stmtWindowDays, ioWindowDays
+                 (pg_stat_bgwriter.stats_reset); tableCaveat / stmtCaveat /
+                 ioCaveat feed table-, pgss- and pg_stat_io-based findings.
   bloatnote.ts   table_bloat evidence: n_dead_tup + dropped columns and what
                  they mean for the fix (vacuum vs rewrite; on server_version
                  >= 19 also the built-in REPACK (CONCURRENTLY)), plus the
@@ -913,9 +918,8 @@ database, read-only):
   `src/tablechurn.ts`): `pg_stat_user_tables` n_tup_ins + n_tup_upd +
   n_tup_del over n_live_tup over the TABLE-counter window days
   (`parseIntervalDays(sql.tableStatsResetAge)` at the findings.ts call
-  site, never `statsWindowDays`, whose pg_stat_statements fallback dated
-  12 days of table counters 15 minutes old on a live run; shared-helper fix
-  is work-pg-analyser#47). `pg_stat_database.stats_reset` NULL = window
+  site, never the inexact fallback of `tableWindow` in src/statswindow.ts,
+  which dated 12 days of table counters 15 minutes old on a live run). `pg_stat_database.stats_reset` NULL = window
   unknown: tables at >= churnPerRowPerDay x minStatsWindowDays (35)
   cumulative writes per row are listed low with no rate. The SQL also
   prefilters at >= 5 cumulative writes per row. Thresholds come from a 12-day window: a refresh

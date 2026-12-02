@@ -13,8 +13,20 @@ import {
 import { minorsBehind } from "./pgversions.ts";
 import { referencesOwnTable } from "./rls.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
+import {
+  fmtWindow,
+  ioCaveat,
+  parseIntervalDays,
+  stmtCaveat,
+  stmtWindowDays,
+  tableCaveat,
+  tableWindow,
+} from "./statswindow.ts";
 import { timeoutRiskFinding } from "./stmttimeout.ts";
 import { tableChurnFinding } from "./tablechurn.ts";
+
+export { parseIntervalDays };
+
 import {
   detectResizes,
   type Point,
@@ -1043,65 +1055,21 @@ export function securityConfigFindings(a: Analysis): Finding[] {
 
 /** Derive a ranked, deduped findings list - the pyramid apex of the report. */
 /**
- * Parse a Postgres interval text ('16:31:12', '3 days 04:05:06', '1 day',
- * '2 mons 5 days') into fractional days. Returns null when absent/unparseable
- * so callers can distinguish "no window" from "zero window".
- */
-export function parseIntervalDays(text: string | null | undefined): number | null {
-  if (!text) return null;
-  let days = 0;
-  let matched = false;
-  const yr = text.match(/(\d+)\s+years?/);
-  if (yr?.[1]) {
-    days += Number(yr[1]) * 365;
-    matched = true;
-  }
-  const mon = text.match(/(\d+)\s+mons?/);
-  if (mon?.[1]) {
-    days += Number(mon[1]) * 30;
-    matched = true;
-  }
-  const d = text.match(/(\d+)\s+days?/);
-  if (d?.[1]) {
-    days += Number(d[1]);
-    matched = true;
-  }
-  const hms = text.match(/(\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
-  if (hms?.[1] && hms[2] && hms[3]) {
-    days += (Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3])) / 86400;
-    matched = true;
-  }
-  return matched ? days : null;
-}
-
-/**
- * The stats-accumulation window in days. Prefers the per-table counter reset
- * (pg_stat_database - what unused-index / dead-tuple / cache-hit signals are
- * actually relative to), falling back to the pg_stat_statements age. Null when
- * neither was collected.
+ * The table-counter window in days (pg_stat_database.stats_reset, else the
+ * pg_stat_statements age as an inexact stand-in; see statswindow.ts). Kept for
+ * the table-counter findings and callers outside this file.
  */
 export function statsWindowDays(a: Analysis): number | null {
-  return parseIntervalDays(a.sql.tableStatsResetAge) ?? parseIntervalDays(a.sql.statsResetAge);
+  return tableWindow(a)?.days ?? null;
 }
 
-/** " over a ~Nd stats window" when the window is short, for counter-derived
- * positives (a ratio praised after two days of counters is not a week's). */
+/** " over a ~Nd stats window" when the table-counter window is short, for
+ * counter-derived positives (a ratio praised after two days of counters is not
+ * a week's). */
 function shortWindowNote(a: Analysis): string {
   const d = statsWindowDays(a);
   if (d == null || d >= THRESHOLDS.minStatsWindowDays) return "";
-  return ` over a ~${d < 1 ? `${Math.round(d * 24)}h` : `${d.toFixed(1)}d`} stats window`;
-}
-
-/**
- * Low-confidence caveat string for counter-derived findings when the stats
- * window is below THRESHOLDS.minStatsWindowDays, else null. Keeps the caveat
- * text in one place and gated on the threshold (never hardcoded per finding).
- */
-function shortStatsWindowCaveat(a: Analysis): string | null {
-  const d = statsWindowDays(a);
-  if (d == null || d >= THRESHOLDS.minStatsWindowDays) return null;
-  const window = d < 1 ? `~${Math.round(d * 24)}h` : `~${d.toFixed(1)}d`;
-  return `Low confidence: counters have only accumulated for ${window} (< ${THRESHOLDS.minStatsWindowDays}d); re-check after a full workload cycle before acting.`;
+  return ` over a ${fmtWindow(d)} stats window`;
 }
 
 /** Lowercase, whitespace-collapsed, trailing-semicolon-free statement text for
@@ -1151,7 +1119,7 @@ export function cronHistoricalNote(a: Analysis, row: SqlRow): string | null {
   const meanS = num(row.mean_ms) / 1000;
   const maxRecentS = num(job.max_duration_s);
   if (!(meanS >= 5 && maxRecentS * 10 < meanS)) return null;
-  const win = statsWindowDays(a);
+  const win = stmtWindowDays(a);
   const winText =
     win == null ? "the statement window" : `the ~${Math.round(win)}d statement window`;
   return `Scheduled by pg_cron job "${String(job.jobname)}" (${String(job.schedule)}): its ${num(job.runs_7d)} runs in the last 7 days each finished in <= ${maxRecentS}s, so this cost accrued earlier in ${winText} and is not the current workload.`;
@@ -1488,7 +1456,7 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Confidence caveat for counter-derived findings when the stats window is
   // short (counters recently reset - unused-index / cache-hit / dead-tuple
   // verdicts have not seen a full workload cycle yet). Gated on the threshold.
-  const winCaveat = shortStatsWindowCaveat(a);
+  const winCaveat = tableCaveat(a);
 
   // Advisors (grouped by title)
   out.push(
@@ -1539,12 +1507,12 @@ export function deriveFindings(a: Analysis): Finding[] {
     });
   }
   // Client backends writing shared-buffer relation blocks themselves (pg_stat_io).
-  const clientWrites = clientWriteFinding(a, winCaveat);
+  const clientWrites = clientWriteFinding(a, ioCaveat(a));
   if (clientWrites) out.push(clientWrites);
   // Statements near (or past) their effective statement_timeout, and rows
   // rewritten many times over (work-pg-analyser#46); both live in their own
   // modules and skip on an analysis.json that predates the planes.
-  const timeoutRisk = timeoutRiskFinding(a, winCaveat);
+  const timeoutRisk = timeoutRiskFinding(a, stmtCaveat(a));
   if (timeoutRisk) out.push(timeoutRisk);
   // Table counters only: not statsWindowDays, whose pg_stat_statements fallback
   // dated these counters 15 minutes old on a live run (see tablechurn.ts).
