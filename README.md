@@ -201,8 +201,8 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
       served them; the lock-wave tail reads are bounded (<=4 MB/file, <=20
       MB/run) and compressed rotations are skipped. A second pass reads every
       uncompressed file newest-first in 16 MB windows (<=256 MB/run), filtered
-      server-side to restart, freeze-warning and statement-timeout-cancellation
-      lines; cancellations are kept as counts per day and role (finding
+      server-side to restart and statement-timeout-cancellation lines (freeze
+      warnings are read from the bounded tails only); cancellations are kept as counts per day and role (finding
       `statement_timeout_cancellations`, folded into
       `statement_timeout_headroom`). **Privacy (lock-wave parser): only parsed counts and reconstructed,
       literal-free sample phrases are stored, plus a bounded set of per-event
@@ -800,14 +800,22 @@ a sweep.
 
 Anything derived from `pg_stat_*` counters (unused indexes, dead tuples,
 cache hit, "no vacuum on record", "0 live rows") is relative to the
-**cumulative-statistics window**. Infrastructure shows two: "Stats window"
+**cumulative-statistics window**, and each counter family has its own reset
+(`src/statswindow.ts`). Infrastructure shows two: "Stats window"
 (pg_stat_statements age) and "Table stats window" (pg_stat_database reset).
-Table-level signals and finding windows use the latter first, falling back to
-the former. Postgres resets counters and vacuum/analyze timestamps when it
+Table-level findings use the table window; when `pg_stat_database.stats_reset`
+is unset they fall back to the pg_stat_statements age and say the table
+counters cannot be dated (`table_write_churn` claims no rate then). Statement
+findings (`statement_timeout_headroom`) use the pg_stat_statements age, and
+`client_backend_writes_high` a third window, `pg_stat_bgwriter.stats_reset`,
+not shown in Infrastructure. Postgres resets counters and vacuum/analyze timestamps when it
 starts from an unclean shutdown, a crash or a recovery, so a
 10-day window means "since then", not "ever". Titles say so where it matters
-("no vacuum on record in the ~10d stats window"), and findings carry a
-low-confidence caveat below a 7-day window. The report header names the
+("no vacuum on record in the ~10d stats window"), and most counter findings
+(unused indexes, cache hit, autovacuum overdue, the pg_stat_io and
+statement_timeout ones) carry a low-confidence caveat and a low grade below a
+7-day window of their own family; `seq_scan_heavy`, `toast_cache_cold` and
+`stale_table_stats` do not yet. The report header names the
 pg-analyser version that produced it; if it is behind the tree you are
 reading, rebuild before attributing a finding to a rule.
 
