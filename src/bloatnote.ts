@@ -25,9 +25,17 @@ const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
 /** Dead tuples at or under this share of live+dead count as "none for vacuum to do". */
 const DEAD_NEGLIGIBLE_FRAC = 0.01;
 
+/**
+ * serverMajor: Postgres 19 added a built-in REPACK whose CONCURRENTLY form
+ * holds ACCESS EXCLUSIVE only to swap the files (sql-repack docs: "the bulk of
+ * the operation is run with SHARE UPDATE EXCLUSIVE lock"); it needs a primary
+ * key or index-based replica identity and a heap table. Older majors get the
+ * pg_repack / VACUUM FULL advice only.
+ */
 export function bloatRewriteNote(
   row: SqlRow | undefined,
   kind: "estimate" | "measured",
+  serverMajor: number | null = null,
 ): string | undefined {
   if (!row) return undefined;
   const dead = cell(row.dead_tuples);
@@ -55,7 +63,10 @@ export function bloatRewriteNote(
     action =
       " Almost no dead tuples, so VACUUM has nothing left to clean here and will not shrink the file (it only truncates empty pages at the end): what is wasted is free space inside the file" +
       (dropped != null && dropped > 0 ? " and the dropped-column bytes" : "") +
-      ". Only a rewrite reclaims it - pg_repack (rebuilds the table from its live columns, short final lock) or VACUUM FULL (ACCESS EXCLUSIVE lock for the whole run, blocks reads and writes).";
+      ". Only a rewrite reclaims it - pg_repack (rebuilds the table from its live columns, short final lock) or VACUUM FULL (ACCESS EXCLUSIVE lock for the whole run, blocks reads and writes)." +
+      (serverMajor != null && serverMajor >= 19
+        ? " On this Postgres 19+ server the built-in REPACK (CONCURRENTLY) does the same online: ACCESS EXCLUSIVE only to swap the files, needs a primary key or index-based replica identity."
+        : "");
   } else if (dropped != null && dropped > 0) {
     action =
       " VACUUM clears the dead tuples for reuse, but the dropped-column bytes only go with a rewrite (pg_repack, or VACUUM FULL under an ACCESS EXCLUSIVE lock).";

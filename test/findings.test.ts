@@ -5320,6 +5320,16 @@ describe("table_bloat evidence: dead tuples and dropped columns", () => {
     expect(ev).toContain("ACCESS EXCLUSIVE");
     expect(ev).toContain("cannot separate dropped-column bytes from free space");
     expect(f?.remediation).toContain("only a rewrite gives it back");
+    // no server_version collected: no version-specific REPACK advice
+    expect(ev).not.toContain("REPACK (CONCURRENTLY)");
+  });
+
+  test("Postgres 19+: the rewrite advice names the built-in REPACK (CONCURRENTLY)", () => {
+    const a = estimate({ dropped_cols: 0, dead_tuples: 0, live_tuples: 3_520_551 });
+    a.sql.pgSettings = [{ name: "server_version", setting: "19.0 (Debian 19.0-1.pgdg12+1)" }];
+    expect(bloat(a)?.evidence).toContain("REPACK (CONCURRENTLY)");
+    a.sql.pgSettings = [{ name: "server_version", setting: "18.3" }];
+    expect(bloat(a)?.evidence).not.toContain("REPACK (CONCURRENTLY)");
   });
 
   test("many dead tuples, no dropped column: no 'vacuum is useless' claim", () => {

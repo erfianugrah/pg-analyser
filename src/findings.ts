@@ -2598,6 +2598,13 @@ export function deriveFindings(a: Analysis): Finding[] {
   };
   const joinEvidence = (...parts: (string | undefined)[]): string | undefined =>
     parts.filter(Boolean).join(" ") || undefined;
+  // server_version from pg_settings ("19.0 (Debian ...)"): the major gates the
+  // built-in REPACK advice in bloatRewriteNote.
+  const majorText =
+    String(a.sql.pgSettings.find((r) => r.name === "server_version")?.setting ?? "").split(
+      ".",
+    )[0] ?? "";
+  const serverMajor = /^\d+$/.test(majorText) ? Number(majorText) : null;
   const exactBloat = a.sql.bloatExact
     .map((r) => ({
       name: String(r.name),
@@ -2615,7 +2622,7 @@ export function deriveFindings(a: Analysis): Finding[] {
       anchor: "#bloat",
       evidence: joinEvidence(
         churnNote(exactBloat.name),
-        bloatRewriteNote(exactBloat.row, "measured"),
+        bloatRewriteNote(exactBloat.row, "measured", serverMajor),
         bloatToastNote(exactBloat.row),
       ),
       ...meta("table_bloat"),
@@ -2637,7 +2644,7 @@ export function deriveFindings(a: Analysis): Finding[] {
         category: "Capacity",
         title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then pg_repack)`,
         anchor: "#bloat",
-        evidence: joinEvidence(churnNote(name), bloatRewriteNote(top, "estimate")),
+        evidence: joinEvidence(churnNote(name), bloatRewriteNote(top, "estimate", serverMajor)),
         ...meta("table_bloat"),
       });
     }
