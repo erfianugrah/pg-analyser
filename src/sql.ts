@@ -141,6 +141,43 @@ const NOT_APP_STATEMENT =
   "create|alter|drop|comment|grant|revoke|truncate|vacuum|analyze|reindex|" +
   "cluster|copy|explain|deallocate|listen|notify|prepare|checkpoint|lock)\\M";
 
+/**
+ * The pg_stat_io per-backend-type query (see QUERIES.ioByBackend). `extraCols`
+ * is spliced after the last column, starting with a comma.
+ */
+function ioByBackendSql(extraCols: string): string {
+  return /* sql */ `
+    select
+      backend_type,
+      sum(reads) as reads,
+      round(sum(read_time)::numeric, 1) as read_ms,
+      sum(writes) as writes,
+      round(sum(write_time)::numeric, 1) as write_ms,
+      sum(writebacks) as writebacks,
+      sum(extends) as extends,
+      sum(hits) as hits,
+      sum(evictions) as evictions,
+      sum(fsyncs) as fsyncs,
+      round(sum(fsync_time)::numeric, 1) as fsync_ms,
+      sum(reads) filter (where object = 'relation') as rel_reads,
+      sum(reads) filter (where object = 'relation' and context = 'normal') as rel_normal_reads,
+      sum(hits) filter (where object = 'relation' and context = 'normal') as rel_normal_hits,
+      sum(writes) filter (where object = 'relation' and context = 'normal') as rel_normal_writes,
+      round((sum(write_time) filter (where object = 'relation' and context = 'normal'))::numeric, 1) as rel_normal_write_ms,
+      sum(evictions) filter (where object = 'relation' and context = 'normal') as rel_normal_evictions,
+      sum(fsyncs) filter (where object = 'relation' and context = 'normal') as rel_normal_fsyncs,
+      sum(reads) filter (where object = 'relation' and context = 'bulkread') as rel_bulkread_reads,
+      sum(hits) filter (where object = 'relation' and context = 'bulkread') as rel_bulkread_hits,
+      sum(writes) filter (where object = 'relation' and context = 'bulkwrite') as rel_bulkwrite_writes,
+      sum(writes) filter (where object = 'relation' and context = 'vacuum') as rel_vacuum_writes,
+      sum(writes) filter (where object = 'wal') as wal_writes,
+      sum(fsyncs) filter (where object = 'wal') as wal_fsyncs,
+      sum(writes) filter (where object = 'temp relation') as temp_writes${extraCols}
+    from pg_stat_io
+    group by backend_type
+    order by coalesce(sum(read_time), 0) + coalesce(sum(write_time), 0) desc`;
+}
+
 export const QUERIES = {
   // Where the pg_stat_statements extension is installed (its extnamespace).
   // Hosted Supabase: `extensions`; self-hosted: usually `public`. Empty when
@@ -201,6 +238,8 @@ export const QUERIES = {
       -- pacing, planner stats depth, I/O timing capture, prefetch concurrency,
       -- WAL compression, and whether page checksums are on.
       'checkpoint_completion_target', 'max_wal_size', 'checkpoint_timeout',
+      -- background-writer pacing (client_backend_writes_high evidence)
+      'bgwriter_lru_maxpages', 'bgwriter_lru_multiplier', 'bgwriter_delay',
       'default_statistics_target',
       'track_io_timing', 'effective_io_concurrency', 'wal_compression',
       'data_checksums',
@@ -615,7 +654,7 @@ export const QUERIES = {
       ) as foo
     ),
     table_bloat as (
-      select schemaname, tablename, cc.relpages, bs,
+      select schemaname, tablename, cc.relpages, bs, cc.oid as relid,
         ceil((cc.reltuples * ((datahdr + ma - (case when datahdr % ma = 0 then ma else datahdr % ma end)) + nullhdr2 + 4)) / (bs - 20::float)) as otta
       from bloat_info
       join pg_class cc on cc.relname = bloat_info.tablename
@@ -625,7 +664,16 @@ export const QUERIES = {
       schemaname || '.' || tablename as name,
       round(case when otta = 0 then 0.0 else relpages / otta::numeric end, 1) as bloat_x,
       pg_size_pretty(case when relpages < otta then 0 else (bs * (relpages - otta)::bigint)::bigint end) as waste,
-      (case when relpages < otta then 0 else (bs * (relpages - otta)::bigint)::bigint end) as waste_bytes
+      (case when relpages < otta then 0 else (bs * (relpages - otta)::bigint)::bigint end) as waste_bytes,
+      -- Why the estimate can be large with nothing for vacuum to do: the pg_stats
+      -- estimate sizes the table from its LIVE columns, so the bytes of a dropped
+      -- column (still in every old row until a rewrite) read as waste, and free
+      -- space vacuum already recovered but cannot return to the OS does too.
+      -- dead_tuples ~ 0 with waste > 0 means only a table rewrite reclaims it.
+      (select count(*) from pg_attribute a
+        where a.attrelid = table_bloat.relid and a.attisdropped) as dropped_cols,
+      (select s.n_dead_tup from pg_stat_all_tables s where s.relid = table_bloat.relid) as dead_tuples,
+      (select s.n_live_tup from pg_stat_all_tables s where s.relid = table_bloat.relid) as live_tuples
     from table_bloat
     where relpages > otta
       -- Ignore tiny tables: the pg_stats estimator divides by an estimated
@@ -663,7 +711,11 @@ export const QUERIES = {
       round(s.approx_free_percent::numeric, 1) as free_pct,
       s.approx_free_space as free_bytes,
       (s.dead_tuple_len + s.approx_free_space)::bigint as reclaimable_bytes,
-      pg_size_pretty((s.dead_tuple_len + s.approx_free_space)::bigint) as reclaimable
+      pg_size_pretty((s.dead_tuple_len + s.approx_free_space)::bigint) as reclaimable,
+      -- pgstattuple counts a dropped column's bytes as LIVE tuple data, so
+      -- reclaimable is a floor on what a rewrite frees when dropped_cols > 0.
+      (select count(*) from pg_attribute a where a.attrelid = big.oid and a.attisdropped) as dropped_cols,
+      (select st.n_dead_tup from pg_stat_all_tables st where st.relid = big.oid) as dead_tuples
     from big, lateral pgstattuple_approx(big.oid) s
     order by reclaimable_bytes desc`,
 
@@ -1607,22 +1659,42 @@ export const QUERIES = {
   // that). Gated on server_version >= 16 at collect time. All values are
   // cumulative since stats_reset; single-run value is the SHARE between
   // backend types, the deltas come from the history store.
-  ioByBackend: /* sql */ `
+  // The unprefixed sums add every object (relation, temp relation, wal) and
+  // context, so a client backend's WAL writes and temp-file writes land in the
+  // same "writes" column as its shared-buffer writes. The rel_* columns split
+  // out relation I/O by context (normal = through shared buffers, bulkread /
+  // bulkwrite / vacuum = ring buffers outside them) and wal_* / temp_writes the
+  // rest, so the buffer-cleaning question ("do backends write what bgwriter and
+  // the checkpointer should?") reads rel_normal_writes alone. The extra columns
+  // are absent in analysis.json files written before 2026-12-02; findings
+  // skip when they are.
+  ioByBackend: ioByBackendSql(""),
+  // PG18+: reads/writes count I/O OPERATIONS and one operation can span several
+  // blocks (measured on 18.7 and 19: a 140 MB sequential scan = 687 bulkread
+  // operations for 17,664 blocks; read_bytes / write_bytes carry the size), so
+  // this variant adds *_blocks columns = bytes / 8192 for the ratios that are
+  // divided by block-counted hits. PG16/17 are assumed to count one block per
+  // relation operation (op_bytes = BLCKSZ; recalled, not run on 16/17), which
+  // is what iostats.ts falls back to when the *_blocks columns are absent.
+  ioByBackend18: ioByBackendSql(`,
+      round((sum(read_bytes) filter (where object = 'relation'))::numeric / 8192) as rel_read_blocks,
+      round((sum(read_bytes) filter (where object = 'relation' and context = 'normal'))::numeric / 8192) as rel_normal_read_blocks,
+      round((sum(read_bytes) filter (where object = 'relation' and context = 'bulkread'))::numeric / 8192) as rel_bulkread_read_blocks,
+      round((sum(write_bytes) filter (where object = 'relation' and context = 'normal'))::numeric / 8192) as rel_normal_write_blocks`),
+
+  // Background-writer counters (pg_stat_bgwriter, every supported version):
+  // buffers_clean is what it wrote, maxwritten_clean how many times it stopped
+  // a cleaning scan because it hit bgwriter_lru_maxpages. On PG17+ the
+  // checkpoint and backend-write counters moved out of this view, but these
+  // three columns stayed. stats_reset is the bgwriter's own, which can differ
+  // from pg_stat_io's.
+  bgwriter: /* sql */ `
     select
-      backend_type,
-      sum(reads) as reads,
-      round(sum(read_time)::numeric, 1) as read_ms,
-      sum(writes) as writes,
-      round(sum(write_time)::numeric, 1) as write_ms,
-      sum(writebacks) as writebacks,
-      sum(extends) as extends,
-      sum(hits) as hits,
-      sum(evictions) as evictions,
-      sum(fsyncs) as fsyncs,
-      round(sum(fsync_time)::numeric, 1) as fsync_ms
-    from pg_stat_io
-    group by backend_type
-    order by sum(read_time) + sum(write_time) desc`,
+      buffers_clean,
+      maxwritten_clean,
+      buffers_alloc,
+      stats_reset::text as stats_reset
+    from pg_stat_bgwriter`,
 
   // Visibility-map readiness: large app tables whose all-visible page fraction
   // (pg_class.relallvisible / relpages) is low. The VM gates index-only scans

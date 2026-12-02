@@ -29,6 +29,16 @@ export const THRESHOLDS = {
    * mean anything (cold-start reads dominate), so we neither warn nor praise.
    * 12500 blocks x 8KB = ~100MB of block access. */
   cacheHitMinBlocks: 12500,
+  /** client_backend_writes_high: client backends' share of all shared-buffer
+   * relation writes (pg_stat_io, context normal). The docs give no number
+   * ("large numbers of writes by client backends"), so these are ours: 20% is
+   * where backends are doing a fifth of the cleaning work, 40% (med) where they
+   * rival the checkpointer and bgwriter combined. The block floor (500,000 x
+   * 8 kB = ~3.8 GB written by backends) keeps a quiet or freshly reset
+   * database out. */
+  ioClientWriteFrac: 0.2,
+  ioClientWriteMedFrac: 0.4,
+  ioClientWriteMinBlocks: 500000,
   /** Idle-in-transaction backend age (seconds) at/above which to flag it. A
    * healthy transaction is sub-second; minutes means an abandoned/leaked one. */
   idleInTxnAgeS: 300,
@@ -895,7 +905,7 @@ export const HEURISTICS: Record<string, Heuristic> = {
     whyItMatters:
       "Reclaimable bloat is disk you pay for that holds no live data, and bloated tables/indexes slow scans and lower cache efficiency across the board.",
     remediation:
-      "Reclaim online with pg_repack (brief final lock); VACUUM FULL needs an exclusive lock throughout. Run when no long-running transactions are open.",
+      "Reclaim online with pg_repack (brief final lock); VACUUM FULL needs an exclusive lock throughout. Run when no long-running transactions are open. Plain VACUUM only helps while the table has dead tuples (n_dead_tup in the evidence): with ~0 dead tuples the waste is free space inside the file plus any dropped-column bytes (DROP COLUMN does not rewrite the table), and only a rewrite gives it back.",
     docUrl: "https://supabase.com/blog/postgres-bloat",
     refs: [
       { tier: "fix", label: "Supabase pg_repack", url: SB_PG_REPACK },
@@ -903,6 +913,11 @@ export const HEURISTICS: Record<string, Heuristic> = {
         tier: "mechanism",
         label: "PostgreSQL routine vacuuming",
         url: `${PG}routine-vacuuming.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "ALTER TABLE: DROP COLUMN does not reclaim space",
+        url: `${PG}sql-altertable.html`,
       },
     ],
     reviewed: R,
@@ -1898,6 +1913,31 @@ export const HEURISTICS: Record<string, Heuristic> = {
     remediation:
       "Raise max_wal_size so checkpoints go back to being mostly timed, and keep checkpoint_completion_target at 0.9 so each one spreads its writes over the interval. Complements the trends-based checkpoint_pressure finding; this counter read fires when there are no trends, or when the trend window since the last stats reset is too short to trust.",
     docUrl: "https://www.postgresql.org/docs/current/wal-configuration.html",
+    reviewed: R,
+  },
+  client_backend_writes_high: {
+    id: "client_backend_writes_high",
+    plane: "Config",
+    sql: "-- postgresql.conf (reload, no restart); example values, size to the evidence:\nALTER SYSTEM SET bgwriter_lru_maxpages = 1000;\nALTER SYSTEM SET bgwriter_lru_multiplier = 4.0;\nSELECT pg_reload_conf();\n-- hosted Supabase: check the custom-config supported-parameters list before relying on these two",
+    howToVerify:
+      "After the change and a representative stretch of load, read pg_stat_io again (SELECT backend_type, writes FROM pg_stat_io WHERE object = 'relation' AND context = 'normal') and compare the DELTA of client backend writes with the one of background writer and checkpointer - the client share should fall. pg_stat_bgwriter.maxwritten_clean should stop growing (or grow much slower) once bgwriter_lru_maxpages is no longer the limit.",
+    whyItMatters:
+      "A client backend that needs a free buffer and finds only dirty ones writes a block out itself before it can continue, so that write is wait time inside a user query instead of background work. The Postgres docs say backends should normally rely on the checkpointer and background writer for this, and that large numbers of writes by client backends could indicate misconfigured shared buffers or checkpointer. pg_stat_io cannot tell which; a background writer that keeps stopping at bgwriter_lru_maxpages (maxwritten_clean) is the direct evidence of a too-low cap, a small shared_buffers or a checkpointer that spreads writes too thin are the other readings.",
+    remediation:
+      "If maxwritten_clean is large, raise bgwriter_lru_maxpages (default 100 = at most 500 buffers/s at the default 200ms delay) and, when the write rate follows demand poorly, bgwriter_lru_multiplier (default 2.0; larger values leave more clean buffers ready for demand spikes). Both are postgresql.conf-only (reload). If maxwritten_clean is ~0, the background writer is not the limit: check shared_buffers against the working set and the checkpointer pacing (max_wal_size, checkpoint_completion_target) instead. The extra background writes cost I/O when nothing needs them, so move in steps and re-measure.",
+    docUrl: "https://www.postgresql.org/docs/current/monitoring-stats.html",
+    refs: [
+      {
+        tier: "fix",
+        label: "Background writer settings",
+        url: "https://www.postgresql.org/docs/current/runtime-config-resource.html",
+      },
+      {
+        tier: "mechanism",
+        label: "pg_stat_bgwriter",
+        url: "https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-BGWRITER-VIEW",
+      },
+    ],
     reviewed: R,
   },
   jit_overhead: {

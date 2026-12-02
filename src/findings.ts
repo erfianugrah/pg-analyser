@@ -1,6 +1,8 @@
 import { appRows, isAppSchema } from "./appschema.ts";
+import { bloatRewriteNote } from "./bloatnote.ts";
 import { dataApiFindings } from "./dataapi.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
+import { clientCacheNote, clientWriteFinding } from "./iostats.ts";
 import { lintFix } from "./lints.ts";
 import {
   ANALYSER_APP_NAME,
@@ -1499,16 +1501,44 @@ export function deriveFindings(a: Analysis): Finding[] {
   const cacheVolOk =
     a.sql.cacheBlocksAccessed == null || a.sql.cacheBlocksAccessed >= THRESHOLDS.cacheHitMinBlocks;
   if (cacheVolOk && a.sql.cacheHitPct != null && a.sql.cacheHitPct < THRESHOLDS.cacheHitPct) {
+    // pg_statio_user_tables (the ratio above) counts a ring-buffer read of a
+    // big sequential scan or a pg_dump COPY like an ordinary read, so with
+    // pg_stat_io present the card also quotes the client-backend ratio in
+    // context normal. Severity: that ratio only LOWERS the grade when it meets
+    // the same target (>= cacheHitPct over >= cacheHitMinBlocks accesses) -
+    // then ordinary queries are served from cache and the low heap ratio is
+    // bulk traffic. Anything below the target keeps med: 92% for ordinary
+    // reads is still a real miss rate, whatever the bulk share is. The finding
+    // is never dropped: the heap ratio is what the title and the
+    // cache_hit_low alert are defined on.
+    const io = clientCacheNote(a);
+    const ordinaryOk =
+      io != null &&
+      io.normalBlocks >= THRESHOLDS.cacheHitMinBlocks &&
+      io.normalPct >= THRESHOLDS.cacheHitPct;
     out.push({
       // A short stats window caps a counter finding at low.
-      severity: winCaveat ? "low" : "med",
+      severity: winCaveat || ordinaryOk ? "low" : "med",
       category: "Performance",
       title: `Cache hit ratio ${a.sql.cacheHitPct}% (target > ${THRESHOLDS.cacheHitPct}%)`,
       anchor: "#infra",
-      ...(winCaveat ? { evidence: winCaveat } : {}),
+      ...(winCaveat || io
+        ? {
+            evidence: [
+              winCaveat,
+              io?.text,
+              ordinaryOk ? "Ordinary queries meet the target, so this is graded low." : null,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          }
+        : {}),
       ...meta("cache_hit_low"),
     });
   }
+  // Client backends writing shared-buffer relation blocks themselves (pg_stat_io).
+  const clientWrites = clientWriteFinding(a, winCaveat);
+  if (clientWrites) out.push(clientWrites);
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.
@@ -2548,11 +2578,14 @@ export function deriveFindings(a: Analysis): Finding[] {
       ? `Likely churn-driven: ${w.calls.toLocaleString()} ${w.kind} calls target this table.`
       : undefined;
   };
+  const joinEvidence = (...parts: (string | undefined)[]): string | undefined =>
+    parts.filter(Boolean).join(" ") || undefined;
   const exactBloat = a.sql.bloatExact
     .map((r) => ({
       name: String(r.name),
       bytes: num(r.reclaimable_bytes),
       pretty: String(r.reclaimable ?? ""),
+      row: r,
     }))
     .filter((r) => r.bytes > 0)
     .sort((x, y) => y.bytes - x.bytes)[0];
@@ -2562,7 +2595,10 @@ export function deriveFindings(a: Analysis): Finding[] {
       category: "Capacity",
       title: `~${exactBloat.pretty} reclaimable on ${exactBloat.name} (measured via pgstattuple; pg_repack)`,
       anchor: "#bloat",
-      evidence: churnNote(exactBloat.name),
+      evidence: joinEvidence(
+        churnNote(exactBloat.name),
+        bloatRewriteNote(exactBloat.row, "measured"),
+      ),
       ...meta("table_bloat"),
     });
   } else {
@@ -2582,7 +2618,7 @@ export function deriveFindings(a: Analysis): Finding[] {
         category: "Capacity",
         title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then pg_repack)`,
         anchor: "#bloat",
-        evidence: churnNote(name),
+        evidence: joinEvidence(churnNote(name), bloatRewriteNote(top, "estimate")),
         ...meta("table_bloat"),
       });
     }

@@ -334,8 +334,10 @@ src/
                  vector_index_economics halfvec-candidate finding; inverse of
                  unindexedVectors), plus three pure pgss-text heuristics
                  (filtered_vector_query, queue_poll_pressure, recursive_cte_heavy)
-                 and version-gated planes ioByBackend (pg_stat_io, PG16+,
-                 collect+render only), jitTopStatements (pgss jit_* fields,
+                 and version-gated planes ioByBackend (pg_stat_io, PG16+;
+                 rel_* context split + PG18 *_blocks variant, read by
+                 iostats.ts: client_backend_writes_high and the cache_hit_low
+                 evidence; `bgwriter` = pg_stat_bgwriter maxwritten_clean), jitTopStatements (pgss jit_* fields,
                  PG15+, feeding jit_overhead) and checkpointer/checkpointerPre17
                  (counters moved pg_stat_bgwriter -> pg_stat_checkpointer in
                  PG17; both alias one shape; feeds checkpoint_pressure_counters,
@@ -424,7 +426,12 @@ src/
                  severity-changed (keyed on a number-normalized title so a moved
                  value isn't a spurious resolve+appear pair) + query regressions
                  matched by pg_stat_statements queryid (>=1.5x mean-exec-time =
-                 regression) + headline scalar deltas. renderDiffText for CLI.
+                 regression; the WINDOW mean between the runs, not the
+                 cumulative mean, when counters are comparable - diffwindow.ts:
+                 delta calls/total/blocks read, idle statements, reset
+                 fallback) + headline scalar deltas. renderDiffText for CLI.
+  bloatnote.ts   table_bloat evidence: n_dead_tup + dropped columns and what
+                 they mean for the fix (vacuum vs rewrite).
   heuristics.ts  evergreen THRESHOLDS + per-finding metadata (whyItMatters,
                  howToVerify, remediation, optional sql, docUrl) attached to each
                  Finding by meta(); the deterministic report's what/why/how/verify.
@@ -793,6 +800,86 @@ src/
   exports stay gitignored.
 
 ## Verified upstream facts (Supabase, 2026-07)
+
+2026-12-02 additions (perf review of a PG 19 no-PAT run; work-pg-analyser#42,
+#43, #44; the SQL shapes re-run on a PG 18.7 scratch cluster and the real PG 19
+database, read-only):
+
+- **pg_stat_io: client backends writing shared buffers.** The monitoring-stats
+  page (https://www.postgresql.org/docs/current/monitoring-stats.html,
+  read 2026-12-02) says client backends should normally rely on the
+  checkpointer and background writer to write dirty data, and that large
+  numbers of client-backend writes could indicate a misconfiguration of shared
+  buffers or the checkpointer. It gives no threshold and does not say which
+  of the two, so `client_backend_writes_high` (src/iostats.ts) reports the
+  signal plus the discriminating evidence (`maxwritten_clean`, the bgwriter
+  GUCs, shared_buffers) and the 20% / 40% / 500k-block lines are ours
+  (THRESHOLDS). `ioByBackend` sums every object and context into `writes`, so
+  a client backend's WAL and temp-file writes sat in the same column; the
+  `rel_*` columns split relation I/O by context (`normal` goes through shared
+  buffers, `bulkread` / `bulkwrite` / `vacuum` use ring buffers) and
+  `wal_*` / `temp_writes` carry the rest. On the real run client backends
+  wrote 96.5M of 230.5M normal-context relation blocks (42%) with
+  `maxwritten_clean` 672k. `bgwriter` (pg_stat_bgwriter: `buffers_clean`,
+  `maxwritten_clean`, `buffers_alloc`) exists on every supported version; on
+  PG17+ only the checkpoint and backend-write counters left that view.
+- **bgwriter pacing.** https://www.postgresql.org/docs/current/runtime-config-resource.html
+  (2026-12-02): `bgwriter_lru_maxpages` caps buffers written per round
+  (default 100; 0 disables background writing), `bgwriter_delay` is the sleep
+  between rounds (default 200ms), `bgwriter_lru_multiplier` (default 2.0)
+  scales the estimate from recent demand, all postgresql.conf-only (reload).
+  100 pages per 200ms is at most 500 buffers/s (~3.9 MiB/s at 8 kB), a
+  ceiling only: the writer sleeps longer when nothing is dirty.
+- **PG18 pg_stat_io counts operations, not blocks.** On PG18 `reads` /
+  `writes` count I/O operations that can span several blocks (`read_bytes` /
+  `write_bytes` carry the size; both queried fine on a PG 18.7 scratch cluster
+  and on the PG 19 database, and a 140 MB sequential scan counted far fewer
+  bulkread operations than blocks). `QUERIES.ioByBackend18` adds
+  `*_blocks` columns (bytes / 8192) and iostats.ts prefers them; on the real
+  PG 19 run the bulkread share of relation reads is 40% by operations but
+  82% by blocks, so ratios against block-counted `hits` must use blocks.
+  (Recalled, not re-read in the docs: that PG16/17 relation reads are one block
+  each.)
+- **pg_statio_user_tables counts ring-buffer reads as ordinary reads.** A
+  large sequential scan (or pg_dump COPY) reads through a bulkread ring
+  buffer, whose reads and hits land in the same `heap_blks_*` counters. On a
+  scratch table 2.3x the size of shared_buffers a `count(*)` gave heap_blks_read
+  17,664 against pg_stat_io 687 bulkread operations (so the PG18 operation
+  count undercounts blocks) and 110 normal-context reads. On the real run the
+  heap ratio is 41.3% while client backends' normal-context hit ratio is
+  92.4%. `cache_hit_low` quotes both and goes low only when the ordinary ratio
+  itself meets the 99% target; it is never dropped, since the heap ratio is
+  the finding's own definition.
+- **DROP COLUMN does not shrink the table, and VACUUM does not either.**
+  https://www.postgresql.org/docs/current/sql-altertable.html (read
+  2026-12-02): DROP COLUMN "does not physically remove the column"; the space
+  "will be reclaimed over time as existing rows are updated". Reproduced on a
+  PG 18.7 scratch cluster: a 33 MB table (20k rows, a 384-element float4
+  array column) stayed 33,030,144 bytes after DROP COLUMN and after VACUUM
+  (n_dead_tup 0, attisdropped = 1) and went to 729,088 bytes after VACUUM
+  FULL. The pg_stats bloat estimate sizes the table from live columns, so
+  those bytes read as bloat: on the real run 9.2 GB estimated on a table with
+  n_dead_tup 0 and one dropped vector column. `bloat` / `bloatExact` rows now
+  carry `dropped_cols`, `dead_tuples` (and `live_tuples`); the card says
+  vacuum will not help when dead tuples are ~0. pgstattuple counts the
+  dropped bytes as live tuple data, so a measured figure is a floor. (That
+  pg_repack rebuilds from live columns only is recalled from its design,
+  not verified here.)
+- **pg_stat_statements windows.** Counters are cumulative since the last
+  reset, so a diff of two runs' means barely moves on a long-lived database:
+  on the 2026-11-30 -> 2026-12-02 pair the statement doing most of the
+  inserts had a baseline mean of 1.9 s and a 78 ms mean in the 45 h between
+  the runs. `diff` now computes delta calls / delta total / window mean per
+  queryid (src/diffwindow.ts) and compares the window mean with the baseline's
+  cumulative mean; statements whose calls did not grow are listed as not
+  called in the window (a `SELECT count(*), count(embedding)` poll with
+  27,026 calls in all three runs, confirmed by the counters, not assumed).
+  Reset detection: pg_stat_statements_info.stats_reset age (`statsResetAge`)
+  moved between runs, or at least half of >= 3 matched statements went down
+  in calls, falls back to cumulative means for everything and says so; one
+  statement going down (evicted and re-entered) falls back alone. A reset
+  followed by more calls than the baseline count is indistinguishable by the
+  counters, which is why the reset instant is checked first.
 
 2026-11-09 additions (no-PAT report review, PG 17.6 project, 90 days of
 Grafana trends spanning three compute resizes; each shape re-run on

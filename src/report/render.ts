@@ -1643,8 +1643,26 @@ ${capabilitiesSection(a)}`,
       ? drill(
           "iobackend",
           "I/O by backend type",
-          "who does the reads/writes/fsyncs (pg_stat_io, PG16+) - client vs checkpointer vs bgwriter vs autovacuum; time columns need track_io_timing=on",
-          sqlTable(a.sql.ioByBackend, { mono: ["backend_type"] }),
+          "who does the reads/writes/fsyncs (pg_stat_io, PG16+) - client vs checkpointer vs bgwriter vs autovacuum; time columns need track_io_timing=on. rel_normal_* = relation I/O through shared buffers (what bgwriter/checkpointer should be cleaning); rel_bulkread_* = ring-buffer scans; the plain columns also include WAL and temp files",
+          sqlTable(a.sql.ioByBackend, {
+            mono: ["backend_type"],
+            // The analysis keeps every column; the table shows the ones a reader
+            // compares across backend types.
+            hide: [
+              "rel_reads",
+              "rel_normal_write_ms",
+              "rel_normal_evictions",
+              "rel_normal_fsyncs",
+              "rel_bulkread_hits",
+              "rel_bulkwrite_writes",
+              "rel_vacuum_writes",
+              "wal_fsyncs",
+              "rel_read_blocks",
+              "rel_normal_read_blocks",
+              "rel_bulkread_read_blocks",
+              "rel_normal_write_blocks",
+            ],
+          }),
         )
       : "",
     walarchiving: show.walarchiving

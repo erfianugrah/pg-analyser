@@ -426,6 +426,8 @@ export const Analysis = z.object({
     // (pg_stat_io PG16+, pgss jit_* fields PG15+, checkpointer view split at
     // PG17 - both checkpointer variants alias one shape). Back-compat defaults.
     ioByBackend: SqlRows.default([]),
+    // pg_stat_bgwriter (buffers_clean, maxwritten_clean, buffers_alloc). Back-compat default.
+    bgwriter: SqlRows.default([]),
     jitTopStatements: SqlRows.default([]),
     checkpointer: SqlRows.default([]),
     indexStats: SqlRows,

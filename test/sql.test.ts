@@ -62,6 +62,38 @@ describe("perf query set is read-only", () => {
     }
   });
 
+  test("ioByBackend splits relation I/O by context; the PG18 variant adds block columns", () => {
+    // work-pg-analyser#42: the plain sums mixed WAL / temp writes into "writes".
+    for (const col of [
+      "rel_normal_writes",
+      "rel_normal_hits",
+      "rel_bulkread_reads",
+      "wal_writes",
+      "temp_writes",
+    ]) {
+      expect(QUERIES.ioByBackend).toContain(`as ${col}`);
+      expect(QUERIES.ioByBackend18).toContain(`as ${col}`);
+    }
+    expect(QUERIES.ioByBackend).not.toContain("read_bytes");
+    expect(QUERIES.ioByBackend18).toContain("sum(write_bytes)");
+    expect(QUERIES.ioByBackend18).toContain("as rel_normal_write_blocks");
+    // a row with no backend of a type must not sort NULL first
+    expect(QUERIES.ioByBackend).toContain("coalesce(sum(read_time), 0)");
+  });
+
+  test("bgwriter reads the cleaning counters every supported version has", () => {
+    expect(QUERIES.bgwriter).toContain("pg_stat_bgwriter");
+    expect(QUERIES.bgwriter).toContain("maxwritten_clean");
+    expect(QUERIES.bgwriter).toContain("buffers_clean");
+  });
+
+  test("bloat rows carry dropped-column and dead-tuple counts (work-pg-analyser#44)", () => {
+    for (const q of [QUERIES.bloat, QUERIES.bloatExact]) {
+      expect(q).toContain("attisdropped");
+      expect(q).toContain("n_dead_tup");
+    }
+  });
+
   test("longRunning excludes non-client backends (walsenders / autovacuum)", () => {
     expect(QUERIES.longRunning).toContain("backend_type = 'client backend'");
   });

@@ -9,6 +9,15 @@
  * reuses the deterministic deriveFindings pass on both sides, so a diff is
  * exactly the report's own ranking applied twice and subtracted.
  */
+
+import {
+  type IdleStat,
+  MIN_WINDOW_CALLS,
+  samplesByQueryId,
+  type WindowReport,
+  type WindowStat,
+  windowReport,
+} from "./diffwindow.ts";
 import { type Category, deriveFindings, type Finding, type Severity } from "./findings.ts";
 import type { Analysis } from "./schemas.ts";
 
@@ -27,10 +36,17 @@ export interface FindingDelta {
 export interface QueryChange {
   queryid: string;
   query: string;
+  /** Baseline cumulative mean (history up to run A). */
   fromMeanMs: number;
+  /** basis "window": the mean over the window between the runs; "cumulative": run B's cumulative mean. */
   toMeanMs: number;
   factor: number;
+  /** basis "window": calls in the window; "cumulative": run B's cumulative calls. */
   calls: number;
+  basis: "window" | "cumulative";
+  /** Window basis only: total time and shared blocks read in the window. */
+  windowTotalMs?: number;
+  windowBlksRead?: number | null;
 }
 
 export interface ScalarDelta {
@@ -50,6 +66,8 @@ export interface AnalysisDiff {
   improvements: QueryChange[];
   /** True when neither side carried a queryid (query-level diff unavailable). */
   queryIdUnavailable: boolean;
+  /** Per-statement window activity between the two runs (work-pg-analyser#43). */
+  queryWindow: WindowReport;
   scalars: ScalarDelta[];
 }
 
@@ -65,12 +83,6 @@ function stableKey(f: Finding): string {
   const title = f.title.replace(/\d[\d.,]*/g, "#");
   return `${f.category}|${f.heuristicId ?? ""}|${title}`;
 }
-
-const num = (v: unknown): number | null => {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-};
 
 function diffFindings(a: Analysis, b: Analysis): FindingDelta {
   const oldF = new Map(deriveFindings(a).map((f) => [stableKey(f), f]));
@@ -91,21 +103,14 @@ function diffFindings(a: Analysis, b: Analysis): FindingDelta {
   return { appeared, resolved, changed, unchanged };
 }
 
-/** Index top-statement rows by queryid -> { mean, calls, query }. */
-function byQueryId(
-  rows: Analysis["sql"]["topStatements"],
-): Map<string, { mean: number; calls: number; query: string }> {
-  const m = new Map<string, { mean: number; calls: number; query: string }>();
-  for (const r of rows) {
-    const id = r.queryid == null ? "" : String(r.queryid);
-    if (!id) continue;
-    const mean = num(r.mean_ms);
-    if (mean == null) continue;
-    m.set(id, { mean, calls: num(r.calls) ?? 0, query: String(r.query ?? "") });
-  }
-  return m;
-}
-
+/**
+ * Regressions / improvements by queryid. For a statement with usable counters
+ * in both runs the comparison is the WINDOW mean (delta total / delta calls)
+ * against the baseline's cumulative mean; cumulative means barely move on a
+ * long-lived database. Statements with no usable window (reset between the
+ * runs, calls went down, no total time) keep the old comparison of the two
+ * cumulative means - see diffwindow.ts for the rules.
+ */
 function diffQueries(
   a: Analysis,
   b: Analysis,
@@ -113,32 +118,53 @@ function diffQueries(
   regressions: QueryChange[];
   improvements: QueryChange[];
   unavailable: boolean;
+  window: WindowReport;
 } {
-  const oldQ = byQueryId(a.sql.topStatements);
-  const newQ = byQueryId(b.sql.topStatements);
-  if (oldQ.size === 0 && newQ.size === 0)
-    return { regressions: [], improvements: [], unavailable: true };
+  const window = windowReport(a, b);
+  if (window.basis === "unavailable")
+    return { regressions: [], improvements: [], unavailable: true, window };
   const regressions: QueryChange[] = [];
   const improvements: QueryChange[] = [];
-  for (const [id, nq] of newQ) {
-    const oq = oldQ.get(id);
-    if (!oq) continue;
-    if (nq.mean < REGRESSION_FLOOR_MS && oq.mean < REGRESSION_FLOOR_MS) continue;
-    const factor = oq.mean > 0 ? nq.mean / oq.mean : Number.POSITIVE_INFINITY;
-    const change: QueryChange = {
+  const classify = (change: QueryChange) => {
+    if (change.toMeanMs < REGRESSION_FLOOR_MS && change.fromMeanMs < REGRESSION_FLOOR_MS) return;
+    if (change.factor >= REGRESSION_FACTOR) regressions.push(change);
+    else if (change.factor <= 1 / REGRESSION_FACTOR) improvements.push(change);
+  };
+  const ratio = (from: number, to: number) => (from > 0 ? to / from : Number.POSITIVE_INFINITY);
+
+  for (const w of window.active) {
+    if (w.baselineMeanMs == null) continue;
+    classify({
+      queryid: w.queryid,
+      query: w.query,
+      fromMeanMs: w.baselineMeanMs,
+      toMeanMs: w.windowMeanMs,
+      factor: ratio(w.baselineMeanMs, w.windowMeanMs),
+      calls: w.calls,
+      basis: "window",
+      windowTotalMs: w.totalMs,
+      windowBlksRead: w.blksRead,
+    });
+  }
+  const oldS = samplesByQueryId(a.sql);
+  const newS = samplesByQueryId(b.sql);
+  for (const id of window.cumulativeIds) {
+    const o = oldS.get(id);
+    const n = newS.get(id);
+    if (!o || !n || o.meanMs == null || n.meanMs == null) continue;
+    classify({
       queryid: id,
-      query: nq.query,
-      fromMeanMs: oq.mean,
-      toMeanMs: nq.mean,
-      factor,
-      calls: nq.calls,
-    };
-    if (factor >= REGRESSION_FACTOR) regressions.push(change);
-    else if (factor <= 1 / REGRESSION_FACTOR) improvements.push(change);
+      query: n.query,
+      fromMeanMs: o.meanMs,
+      toMeanMs: n.meanMs,
+      factor: ratio(o.meanMs, n.meanMs),
+      calls: n.calls ?? 0,
+      basis: "cumulative",
+    });
   }
   regressions.sort((x, y) => y.factor - x.factor);
   improvements.sort((x, y) => x.factor - y.factor);
-  return { regressions, improvements, unavailable: false };
+  return { regressions, improvements, unavailable: false, window };
 }
 
 function diffScalars(a: Analysis, b: Analysis): ScalarDelta[] {
@@ -166,6 +192,7 @@ export function computeDiff(a: Analysis, b: Analysis): AnalysisDiff {
     regressions: q.regressions,
     improvements: q.improvements,
     queryIdUnavailable: q.unavailable,
+    queryWindow: q.window,
     scalars: diffScalars(a, b),
   };
 }
@@ -192,21 +219,7 @@ export function renderDiffText(d: AnalysisDiff): string {
   }
   L.push("");
 
-  if (d.queryIdUnavailable) {
-    L.push("Query regressions: n/a (no queryid captured - re-run analyze to enable)");
-  } else if (!d.regressions.length && !d.improvements.length) {
-    L.push("Query regressions: none (matched queries within +/-50% mean exec time)");
-  } else {
-    L.push(`Query changes (matched by queryid, mean exec time):`);
-    for (const r of d.regressions)
-      L.push(
-        `  SLOWER x${r.factor.toFixed(1)}  ${r.fromMeanMs}ms -> ${r.toMeanMs}ms  (${r.calls} calls)  ${trunc(r.query)}`,
-      );
-    for (const r of d.improvements)
-      L.push(
-        `  FASTER x${(1 / r.factor).toFixed(1)}  ${r.fromMeanMs}ms -> ${r.toMeanMs}ms  (${r.calls} calls)  ${trunc(r.query)}`,
-      );
-  }
+  L.push(...renderQueryText(d));
   L.push("");
 
   L.push("Scalars:");
@@ -217,6 +230,82 @@ export function renderDiffText(d: AnalysisDiff): string {
     L.push(`  ${s.label.padEnd(20)} ${from} -> ${to}${arrow}`);
   }
   return L.join("\n");
+}
+
+const SHOWN_WINDOW_ROWS = 10;
+
+const fmtMs = (ms: number): string =>
+  ms >= 3_600_000
+    ? `${(ms / 3_600_000).toFixed(1)}h`
+    : ms >= 1000
+      ? `${(ms / 1000).toFixed(1)}s`
+      : `${Math.round(ms * 100) / 100}ms`;
+const fmtInt = (n: number): string => Math.round(n).toLocaleString("en-US");
+const fmtHours = (h: number | null): string =>
+  h == null ? "an unknown span" : h >= 48 ? `${(h / 24).toFixed(1)} days` : `${h.toFixed(1)}h`;
+
+function renderQueryText(d: AnalysisDiff): string[] {
+  const L: string[] = [];
+  const w = d.queryWindow;
+  if (d.queryIdUnavailable) {
+    L.push("Query regressions: n/a (no queryid captured - re-run analyze to enable)");
+    return L;
+  }
+
+  if (w.basis === "window") {
+    L.push(
+      `Query activity in the window (${fmtHours(w.hours)} between the runs; pg_stat_statements counter deltas, ${fmtInt(w.matched)} statements in both runs):`,
+    );
+  } else {
+    L.push(`Query activity in the window: not available - ${w.note}.`);
+    L.push("  Falling back to the cumulative means of both runs, which move slowly.");
+  }
+  if (w.basis === "window" && w.note) L.push(`  note: ${w.note}`);
+  if (w.basis === "window") {
+    L.push(
+      `  ${fmtInt(w.active.length)} called >= ${MIN_WINDOW_CALLS}x in the window, ${fmtInt(w.lowVolume)} called fewer times (not compared), ${fmtInt(w.idle.length)} not called at all`,
+    );
+    for (const s of w.active.slice(0, SHOWN_WINDOW_ROWS)) L.push(`  ${windowLine(s)}`);
+    if (w.active.length > SHOWN_WINDOW_ROWS)
+      L.push(`  ... ${w.active.length - SHOWN_WINDOW_ROWS} more called statements`);
+    if (w.idle.length) {
+      L.push(
+        `Not called in the window (calls did not grow; ${fmtInt(w.idle.length)}, by cumulative time):`,
+      );
+      for (const s of w.idle.slice(0, SHOWN_WINDOW_ROWS)) L.push(`  ${idleLine(s)}`);
+      if (w.idle.length > SHOWN_WINDOW_ROWS)
+        L.push(`  ... ${w.idle.length - SHOWN_WINDOW_ROWS} more`);
+    }
+  }
+  L.push("");
+
+  const basis = w.basis === "window" ? "window mean vs baseline mean" : "cumulative mean";
+  if (!d.regressions.length && !d.improvements.length) {
+    L.push(`Query regressions: none (matched queries within +/-50% mean exec time, ${basis})`);
+  } else {
+    L.push(`Query changes (matched by queryid, ${basis}):`);
+    for (const r of d.regressions) L.push(`  SLOWER x${r.factor.toFixed(1)}  ${changeLine(r)}`);
+    for (const r of d.improvements)
+      L.push(`  FASTER x${(1 / r.factor).toFixed(1)}  ${changeLine(r)}`);
+  }
+  return L;
+}
+
+function windowLine(s: WindowStat): string {
+  const base = s.baselineMeanMs != null ? ` (baseline mean ${fmtMs(s.baselineMeanMs)})` : "";
+  const blks = s.blksRead != null ? `, +${fmtInt(s.blksRead)} blocks read` : "";
+  return `+${fmtInt(s.calls)} calls  ${fmtMs(s.totalMs)}  window mean ${fmtMs(s.windowMeanMs)}${base}${blks}  ${trunc(s.query)}`;
+}
+
+function idleLine(s: IdleStat): string {
+  return `${fmtInt(s.calls)} calls total${s.totalMs != null ? `, ${fmtMs(s.totalMs)}` : ""}  ${trunc(s.query)}`;
+}
+
+function changeLine(r: QueryChange): string {
+  if (r.basis === "cumulative")
+    return `${r.fromMeanMs}ms -> ${r.toMeanMs}ms  (${r.calls} calls total, cumulative)  ${trunc(r.query)}`;
+  const blks = r.windowBlksRead != null ? `, +${fmtInt(r.windowBlksRead)} blocks read` : "";
+  return `${fmtMs(r.fromMeanMs)} baseline -> ${fmtMs(r.toMeanMs)} in the window  (${fmtInt(r.calls)} calls${r.windowTotalMs != null ? `, ${fmtMs(r.windowTotalMs)} total` : ""}${blks})  ${trunc(r.query)}`;
 }
 
 function trunc(s: string, n = 70): string {

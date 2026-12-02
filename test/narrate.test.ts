@@ -94,6 +94,7 @@ function base(): Analysis {
       unindexedVectors: [],
       vectorIndexes: [],
       ioByBackend: [],
+      bgwriter: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],

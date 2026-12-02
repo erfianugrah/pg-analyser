@@ -554,6 +554,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_stat_checkpointer/bgwriter SQL; no metric family",
   },
+  client_backend_writes_high: {
+    clause: "no-metric",
+    why: "pg_stat_io / pg_stat_bgwriter SQL; no metric family",
+  },
   jit_overhead: { clause: "no-metric", why: "pg_stat_statements jit fields; no metric family" },
   // --- Health plane ---
   hba_weak_auth: { clause: "no-metric", why: "pg_hba_file_rules SQL; no metric family" },

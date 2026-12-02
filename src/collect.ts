@@ -602,11 +602,21 @@ export async function collect(
     const v = await safe("sql:serverVersion", () => runner.run(QUERIES.serverVersionNum), []);
     serverMajor = Math.floor(Number(v[0]?.v ?? 0) / 10000);
   }
-  // pg_stat_io (per-backend-type I/O) landed in PG16.
+  // pg_stat_io (per-backend-type I/O) landed in PG16; PG18 counts operations,
+  // not blocks, so it gets the variant with *_blocks columns.
   const ioByBackend =
     serverMajor >= 16
-      ? await safe("sql:ioByBackend", () => runner.run(QUERIES.ioByBackend), [])
+      ? await safe(
+          "sql:ioByBackend",
+          () => runner.run(serverMajor >= 18 ? QUERIES.ioByBackend18 : QUERIES.ioByBackend),
+          [],
+        )
       : [];
+  // pg_stat_bgwriter exists in every supported version (the cleaning counters
+  // kept their names when PG17 moved the checkpoint ones out).
+  const bgwriter = sqlServing
+    ? await safe("sql:bgwriter", () => runner.run(QUERIES.bgwriter), [])
+    : [];
   // pg_stat_statements jit_* fields landed in PG15; the plane is pgss-based so
   // it goes through the schema-rewritten map like the other pgss planes.
   const jitTopStatements =
@@ -1105,6 +1115,7 @@ export async function collect(
       biggestTables,
       bloatExact,
       ioByBackend,
+      bgwriter,
       jitTopStatements,
       checkpointer,
       indexStats,

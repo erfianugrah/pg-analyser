@@ -10,7 +10,7 @@ import {
   policyColumnIndexable,
   statsWindowDays,
 } from "../src/findings.ts";
-import type { Analysis } from "../src/schemas.ts";
+import { type Analysis, Analysis as AnalysisSchema, type SqlRow } from "../src/schemas.ts";
 
 function base(): Analysis {
   return {
@@ -91,6 +91,7 @@ function base(): Analysis {
       unindexedVectors: [],
       vectorIndexes: [],
       ioByBackend: [],
+      bgwriter: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],
@@ -5126,5 +5127,251 @@ describe("Data API surface (work-pg-analyser#15)", () => {
     a.dataApi = { schemas: ["public"], days: 7, usage: [path("/rest/v1/nope", 0, 0, 1)] };
     a.sql.dataApiGrants = [grant("public", "todos", { anon_read: true })];
     expect(ids(a).some((x) => x.heuristicId === "data_api_name_probes")).toBe(false);
+  });
+});
+
+describe("pg_stat_io: client backend writes + ordinary-query cache ratio", () => {
+  // Shape of a real PG19 run (counts rounded): client backends wrote 96M
+  // blocks through shared buffers against 91M for the background writer and
+  // 43M for the checkpointer, and the bgwriter stopped at its page cap 671k times.
+  const ioRows = (over: Record<string, unknown> = {}): SqlRow[] => [
+    {
+      backend_type: "client backend",
+      reads: 2_035_000_000,
+      writes: 112_000_000,
+      hits: 20_700_000_000,
+      rel_reads: 2_035_000_000,
+      rel_normal_reads: 1_597_000_000,
+      rel_normal_hits: 19_540_000_000,
+      rel_normal_writes: 96_000_000,
+      rel_normal_write_ms: 6_716_168.2,
+      rel_normal_fsyncs: 0,
+      rel_bulkread_reads: 438_000_000,
+      wal_fsyncs: 5_400_000,
+      ...over,
+    },
+    { backend_type: "background writer", writes: 91_000_000, rel_normal_writes: 91_000_000 },
+    { backend_type: "checkpointer", writes: 43_000_000, rel_normal_writes: 43_000_000 },
+    { backend_type: "autovacuum worker", writes: 49_000_000, rel_normal_writes: 11_000_000 },
+  ];
+  const withIo = (rows: SqlRow[] = ioRows()) => {
+    const a = base();
+    a.sql.ioByBackend = rows;
+    a.sql.bgwriter = [
+      { buffers_clean: 91_000_000, maxwritten_clean: 671_249, buffers_alloc: 1_900_000_000 },
+    ];
+    a.sql.pgSettings = [
+      { name: "shared_buffers", setting: "196608", unit: "8kB" },
+      { name: "bgwriter_lru_maxpages", setting: "100", unit: null },
+      { name: "bgwriter_lru_multiplier", setting: "2", unit: null },
+      { name: "bgwriter_delay", setting: "200", unit: "ms" },
+    ];
+    return a;
+  };
+  const writes = (a: Analysis) =>
+    deriveFindings(a).find((x) => x.heuristicId === "client_backend_writes_high");
+
+  test("client share of normal-context relation writes fires, with the discriminating evidence", () => {
+    const f = writes(withIo());
+    expect(f?.severity).toBe("med"); // 96 / (96 + 91 + 43) = 41.7%
+    expect(f?.title).toContain("42%");
+    expect(f?.title).toContain("bgwriter at its page cap");
+    const ev = f?.evidence ?? "";
+    expect(ev).toContain("client backends 96,000,000, background writer 91,000,000");
+    expect(ev).toContain("checkpointer 43,000,000");
+    expect(ev).toContain("other backend types 11,000,000 (not in the share)");
+    expect(ev).toContain("maxwritten_clean 671,249");
+    expect(ev).toContain("bgwriter_lru_maxpages=100");
+    expect(ev).toContain("bgwriter_lru_multiplier=2");
+    expect(ev).toContain("bgwriter_delay=200ms");
+    expect(ev).toContain("at most 500 buffers/s");
+    expect(ev).toContain("shared_buffers 1.5 GB");
+    expect(ev).toContain("1.9 h");
+    // relation fsyncs were 0 (the client's 5.4M fsyncs are WAL): never claimed
+    expect(ev).not.toContain("fsyncs of their own");
+    expect(f?.docUrl).toBe("https://www.postgresql.org/docs/current/monitoring-stats.html");
+  });
+
+  test("the share uses relation/normal writes, not the all-object writes column", () => {
+    // client 'writes' (WAL + temp + relation) is huge, but its relation share is tiny
+    const rows = ioRows({ writes: 900_000_000, rel_normal_writes: 2_000_000 });
+    expect(writes(withIo(rows))).toBeUndefined();
+  });
+
+  test("low share, low volume, absent bgwriter cap -> grades and titles follow the data", () => {
+    // 22% is over the 20% line but under the 40% med line
+    const low = withIo(ioRows({ rel_normal_writes: 40_000_000 }));
+    low.sql.bgwriter = [{ buffers_clean: 91_000_000, maxwritten_clean: 0 }];
+    const f = writes(low);
+    expect(f?.severity).toBe("low");
+    expect(f?.title).not.toContain("page cap");
+    expect(f?.evidence).toContain("it was not capped");
+    // under the volume floor: a quiet database never trips it
+    const quiet = withIo([
+      { backend_type: "client backend", rel_normal_writes: 400_000 },
+      { backend_type: "background writer", rel_normal_writes: 100 },
+    ]);
+    expect(writes(quiet)).toBeUndefined();
+  });
+
+  test("an analysis from before the rel_* columns, or without pg_stat_io, skips the finding", () => {
+    const old = withIo([
+      { backend_type: "client backend", reads: 10, writes: 96_000_000 },
+      { backend_type: "background writer", writes: 91_000_000 },
+    ]);
+    expect(writes(old)).toBeUndefined();
+    expect(writes(withIo([]))).toBeUndefined();
+  });
+
+  test("PG18 *_blocks columns win over the operation counts", () => {
+    const rows = ioRows({ rel_normal_writes: 10, rel_normal_write_blocks: 96_000_000 });
+    expect(writes(withIo(rows))?.title).toContain("42%");
+  });
+
+  test("GUCs missing from an older analysis are named as not collected, with the defaults", () => {
+    const a = withIo();
+    a.sql.pgSettings = [];
+    const ev = writes(a)?.evidence ?? "";
+    expect(ev).toContain("were not collected in this analysis");
+    expect(ev).toContain("defaults are 100 / 2.0 / 200ms");
+  });
+
+  test("a short stats window caps it at low and carries the caveat", () => {
+    const a = withIo();
+    a.sql.tableStatsResetAge = "1 day 02:00:00";
+    const f = writes(a);
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("Low confidence");
+  });
+
+  test("cache_hit_low quotes the client normal-context ratio and the bulkread share", () => {
+    const a = withIo(ioRows());
+    a.sql.cacheHitPct = 41.3;
+    a.sql.cacheBlocksAccessed = 16_894_769_101;
+    const f = deriveFindings(a).find((x) => x.heuristicId === "cache_hit_low");
+    expect(f?.title).toContain("41.3%");
+    // 19.54e9 hits / (19.54e9 + 1.597e9 reads)
+    expect(f?.evidence).toContain("92.4% hit");
+    expect(f?.evidence).toContain("went through the bulkread ring buffer");
+    // 92.4% of ordinary reads is still under the 99% target: stays med
+    expect(f?.severity).toBe("med");
+  });
+
+  test("cache_hit_low drops to low when ordinary queries meet the target", () => {
+    const a = withIo(ioRows({ rel_normal_hits: 99_000_000_000, rel_normal_reads: 500_000_000 }));
+    a.sql.cacheHitPct = 41.3;
+    a.sql.cacheBlocksAccessed = 16_894_769_101;
+    const f = deriveFindings(a).find((x) => x.heuristicId === "cache_hit_low");
+    expect(f).toBeDefined(); // never dropped: the heap ratio is the finding's own signal
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("Ordinary queries meet the target");
+  });
+
+  test("cache_hit_low without pg_stat_io rows keeps its old grade and has no evidence", () => {
+    const a = base();
+    a.sql.cacheHitPct = 41.3;
+    a.sql.cacheBlocksAccessed = 16_894_769_101;
+    const f = deriveFindings(a).find((x) => x.heuristicId === "cache_hit_low");
+    expect(f?.severity).toBe("med");
+    expect(f?.evidence).toBeUndefined();
+  });
+
+  test("PG18: bulkread share is counted in blocks, not read operations", () => {
+    const rows = ioRows({
+      rel_read_blocks: 5_000_000_000,
+      rel_bulkread_read_blocks: 3_300_000_000,
+      rel_normal_read_blocks: 1_660_000_000,
+    });
+    const a = withIo(rows);
+    a.sql.cacheHitPct = 41.3;
+    a.sql.cacheBlocksAccessed = 16_894_769_101;
+    const f = deriveFindings(a).find((x) => x.heuristicId === "cache_hit_low");
+    expect(f?.evidence).toContain("66% of all relation reads");
+  });
+});
+
+describe("table_bloat evidence: dead tuples and dropped columns", () => {
+  const estimate = (extra: Record<string, unknown>): Analysis => {
+    const a = base();
+    a.sql.bloat = [
+      {
+        name: "public.docs",
+        bloat_x: 4.0,
+        waste: "9231 MB",
+        waste_bytes: 9_679_888_384,
+        ...extra,
+      },
+    ];
+    return a;
+  };
+  const bloat = (a: Analysis) => deriveFindings(a).find((x) => x.heuristicId === "table_bloat");
+
+  test("0 dead tuples + a dropped column: says vacuum will not reclaim it, a rewrite will", () => {
+    const f = bloat(estimate({ dropped_cols: 1, dead_tuples: 0, live_tuples: 3_520_551 }));
+    const ev = f?.evidence ?? "";
+    expect(f?.severity).toBe("med");
+    expect(ev).toContain("n_dead_tup 0 against 3,520,551 live");
+    expect(ev).toContain("1 dropped column (pg_attribute.attisdropped)");
+    expect(ev).toContain("VACUUM has nothing left to clean");
+    expect(ev).toContain("pg_repack");
+    expect(ev).toContain("ACCESS EXCLUSIVE");
+    expect(ev).toContain("cannot separate dropped-column bytes from free space");
+    expect(f?.remediation).toContain("only a rewrite gives it back");
+  });
+
+  test("many dead tuples, no dropped column: no 'vacuum is useless' claim", () => {
+    const f = bloat(estimate({ dropped_cols: 0, dead_tuples: 900_000, live_tuples: 1_000_000 }));
+    const ev = f?.evidence ?? "";
+    expect(ev).toContain("n_dead_tup 900,000 against 1,000,000 live");
+    expect(ev).not.toContain("dropped column");
+    expect(ev).not.toContain("nothing left to clean");
+  });
+
+  test("dead tuples AND a dropped column: vacuum helps for the dead part only", () => {
+    const f = bloat(estimate({ dropped_cols: 2, dead_tuples: 900_000, live_tuples: 1_000_000 }));
+    expect(f?.evidence).toContain("2 dropped columns");
+    expect(f?.evidence).toContain("dropped-column bytes only go with a rewrite");
+  });
+
+  test("an analysis without the new columns, or an index row (NULL stats): no note, no churn claim", () => {
+    expect(bloat(estimate({}))?.evidence).toBeUndefined();
+    expect(
+      bloat(estimate({ dropped_cols: 0, dead_tuples: null, live_tuples: null }))?.evidence,
+    ).toBe(undefined);
+  });
+
+  test("measured (pgstattuple) bloat carries the floor note when a column was dropped", () => {
+    const a = base();
+    a.sql.bloatExact = [
+      {
+        name: "public.docs",
+        reclaimable_bytes: 2_000_000_000,
+        reclaimable: "1907 MB",
+        dropped_cols: 1,
+        dead_tuples: 0,
+      },
+    ];
+    const f = bloat(a);
+    expect(f?.title).toContain("measured via pgstattuple");
+    expect(f?.evidence).toContain("reclaimable figure is a floor");
+    expect(f?.evidence).toContain("n_dead_tup 0");
+  });
+});
+
+describe("Analysis back-compat: planes added 2026-12-02", () => {
+  test("an analysis.json without sql.bgwriter and the rel_* columns parses, and the new findings skip", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.bgwriter;
+    raw.sql.ioByBackend = [
+      { backend_type: "client backend", reads: 1, writes: 96_000_000, hits: 3 },
+      { backend_type: "background writer", writes: 91_000_000 },
+    ];
+    raw.sql.cacheHitPct = 41.3;
+    raw.sql.cacheBlocksAccessed = 16_894_769_101;
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.bgwriter).toEqual([]);
+    const f = deriveFindings(a);
+    expect(f.some((x) => x.heuristicId === "client_backend_writes_high")).toBe(false);
+    expect(f.find((x) => x.heuristicId === "cache_hit_low")?.evidence).toBeUndefined();
   });
 });
