@@ -2573,6 +2573,10 @@ export function deriveFindings(a: Analysis): Finding[] {
       ".",
     )[0] ?? "";
   const serverMajor = /^\d+$/.test(majorText) ? Number(majorText) : null;
+  // Postgres 19+ ships REPACK (CONCURRENTLY) in core; older servers need the
+  // pg_repack extension for an online rewrite.
+  const rewriteTool =
+    serverMajor != null && serverMajor >= 19 ? "REPACK (CONCURRENTLY)" : "pg_repack";
   const exactBloat = a.sql.bloatExact
     .map((r) => ({
       name: String(r.name),
@@ -2586,7 +2590,7 @@ export function deriveFindings(a: Analysis): Finding[] {
     out.push({
       severity: exactBloat.bytes >= THRESHOLDS.bloatMedBytes ? "med" : "low",
       category: "Capacity",
-      title: `~${exactBloat.pretty} reclaimable on ${exactBloat.name} (measured via pgstattuple; pg_repack)`,
+      title: `~${exactBloat.pretty} reclaimable on ${exactBloat.name} (measured via pgstattuple; ${rewriteTool})`,
       anchor: "#bloat",
       evidence: joinEvidence(
         churnNote(exactBloat.name),
@@ -2596,9 +2600,14 @@ export function deriveFindings(a: Analysis): Finding[] {
       ...meta("table_bloat"),
     });
   } else {
-    const worstBloat = a.sql.bloat.reduce((mx, r) => Math.max(mx, num(r.waste_bytes)), 0);
+    // A pgstattuple measurement beats the pg_stats estimate for the same table:
+    // a table measured under the line is not reported from its estimate
+    // (work-pg-analyser#48). Tables pgstattuple did not reach keep theirs.
+    const measured = new Set(a.sql.bloatExact.map((r) => String(r.name)));
+    const estimates = a.sql.bloat.filter((r) => !measured.has(String(r.name)));
+    const worstBloat = estimates.reduce((mx, r) => Math.max(mx, num(r.waste_bytes)), 0);
     if (worstBloat >= THRESHOLDS.bloatMinBytes) {
-      const top = a.sql.bloat.find((r) => num(r.waste_bytes) === worstBloat);
+      const top = estimates.find((r) => num(r.waste_bytes) === worstBloat);
       const name = String(top?.name ?? "a table");
       // The pg_stats estimator is noisy near 1x, so an estimate is med only
       // when it is both large in bytes and well above the table's expected size
@@ -2610,7 +2619,7 @@ export function deriveFindings(a: Analysis): Finding[] {
             ? "med"
             : "low",
         category: "Capacity",
-        title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then pg_repack)`,
+        title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then ${rewriteTool})`,
         anchor: "#bloat",
         evidence: joinEvidence(churnNote(name), bloatRewriteNote(top, "estimate", serverMajor)),
         ...meta("table_bloat"),

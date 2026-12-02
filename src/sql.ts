@@ -817,7 +817,8 @@ export const QUERIES = {
       -- pgstattuple counts a dropped column's bytes as LIVE tuple data, so
       -- reclaimable is a floor on what a rewrite frees when dropped_cols > 0.
       (select count(*) from pg_attribute a where a.attrelid = measured.oid and a.attisdropped) as dropped_cols,
-      (select st.n_dead_tup from pg_stat_all_tables st where st.relid = measured.oid) as dead_tuples
+      (select st.n_dead_tup from pg_stat_all_tables st where st.relid = measured.oid) as dead_tuples,
+      (select st.n_live_tup from pg_stat_all_tables st where st.relid = measured.oid) as live_tuples
     from measured
     order by reclaimable_bytes desc`,
 

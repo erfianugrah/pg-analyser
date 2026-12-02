@@ -11,6 +11,7 @@ import {
   statsWindowDays,
 } from "../src/findings.ts";
 import { type Analysis, Analysis as AnalysisSchema, type SqlRow } from "../src/schemas.ts";
+import { QUERIES } from "../src/sql.ts";
 
 function base(): Analysis {
   return {
@@ -5324,6 +5325,52 @@ describe("table_bloat evidence: dead tuples and dropped columns", () => {
     expect(f?.remediation).toContain("only a rewrite gives it back");
     // no server_version collected: no version-specific REPACK advice
     expect(ev).not.toContain("REPACK (CONCURRENTLY)");
+  });
+
+  test("measured title names the rewrite tool for the server version (work-pg-analyser#48)", () => {
+    const a = base();
+    a.sql.bloatExact = [
+      {
+        name: "public.events",
+        reclaimable_bytes: 2_000_000_000,
+        reclaimable: "1907 MB",
+        dead_tuples: 0,
+        live_tuples: 3_520_551,
+      },
+    ];
+    expect(bloat(a)?.title).toContain("pg_repack");
+    expect(bloat(a)?.evidence).toContain("against 3,520,551 live");
+    a.sql.pgSettings = [{ name: "server_version", setting: "19.0" }];
+    expect(bloat(a)?.title).toContain("REPACK (CONCURRENTLY)");
+    expect(bloat(a)?.title).not.toContain("pg_repack");
+  });
+
+  test("a table measured under the line is not reported from its pg_stats estimate (work-pg-analyser#48)", () => {
+    const a = base();
+    a.sql.bloatExact = [
+      {
+        name: "public.events",
+        reclaimable_bytes: 20_000_000,
+        reclaimable: "19 MB",
+        dead_tuples: 0,
+      },
+    ];
+    a.sql.bloat = [
+      { name: "public.events", waste_bytes: 9_000_000_000, waste: "8583 MB", bloat_x: 3 },
+    ];
+    expect(bloat(a)).toBeUndefined();
+    // an unmeasured table keeps its estimate
+    a.sql.bloat.push({
+      name: "public.other",
+      waste_bytes: 600_000_000,
+      waste: "572 MB",
+      bloat_x: 2,
+    });
+    expect(bloat(a)?.title).toContain("public.other");
+  });
+
+  test("bloatExact SQL carries live_tuples", () => {
+    expect(QUERIES.bloatExact).toContain("as live_tuples");
   });
 
   test("Postgres 19+: the rewrite advice names the built-in REPACK (CONCURRENTLY)", () => {

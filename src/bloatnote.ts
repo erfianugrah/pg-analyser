@@ -63,7 +63,7 @@ export function bloatRewriteNote(
     action =
       " Almost no dead tuples, so VACUUM has nothing left to clean here and will not shrink the file (it only truncates empty pages at the end): what is wasted is free space inside the file" +
       (dropped != null && dropped > 0 ? " and the dropped-column bytes" : "") +
-      ". Only a rewrite reclaims it - pg_repack (rebuilds the table from its live columns, short final lock) or VACUUM FULL (ACCESS EXCLUSIVE lock for the whole run, blocks reads and writes)." +
+      ". Only a rewrite reclaims it - pg_repack (copies the rows into a new table while a trigger logs concurrent writes, then swaps it in; ACCESS EXCLUSIVE only at setup and at the swap; needs a primary key or a unique index on NOT NULL columns) or VACUUM FULL (ACCESS EXCLUSIVE lock for the whole run, blocks reads and writes)." +
       (serverMajor != null && serverMajor >= 19
         ? " On this Postgres 19+ server the built-in REPACK (CONCURRENTLY) does the same online: ACCESS EXCLUSIVE only to swap the files, needs a primary key or index-based replica identity."
         : "");

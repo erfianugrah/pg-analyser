@@ -867,13 +867,18 @@ database, read-only):
   FULL. The pg_stats bloat estimate sizes the table from live columns, so
   those bytes read as bloat: on the real run 9.2 GB estimated on a table with
   n_dead_tup 0 and one dropped vector column. `bloat` rows carry
-  `dropped_cols`, `dead_tuples` and `live_tuples`; `bloatExact` rows carry
-  the first two only (work-pg-analyser#48), so a measured row's note never
-  says "against N live"; the card says
+  `dropped_cols`, `dead_tuples` and `live_tuples`, and so do `bloatExact`
+  rows since work-pg-analyser#48; the card says
   vacuum will not help when dead tuples are ~0. pgstattuple counts the
-  dropped bytes as live tuple data, so a measured figure is a floor. (That
-  pg_repack rebuilds from live columns only is recalled from its design,
-  not verified here.)
+  dropped bytes as live tuple data, so a measured figure is a floor.
+  pg_repack (https://reorg.github.io/pg_repack/, 1.5.3 docs read
+  2026-12-02): log table + trigger, copy into a new table, replay the log,
+  swap; ACCESS EXCLUSIVE only at setup and at the swap, SHARE UPDATE
+  EXCLUSIVE between; needs a PRIMARY KEY or a UNIQUE index on a NOT NULL
+  column. Whether the copy drops a dropped column's bytes was not checked
+  (an earlier note said it rebuilds from live columns; that was recalled).
+  On server_version >= 19 the title and note name the built-in REPACK
+  (CONCURRENTLY) instead.
 - **pg_stat_statements windows.** Counters are cumulative since the last
   reset, so a diff of two runs' means barely moves on a long-lived database:
   on the 2026-11-30 -> 2026-12-02 pair the statement doing most of the
