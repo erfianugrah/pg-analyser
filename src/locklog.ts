@@ -102,7 +102,7 @@ const RE_PID = /process (\d+) (?:still waiting|acquired)/;
 // logs it on its own line; csvlog puts it in the `detail` column of the same row.
 const RE_HOLDERS = /Process(?:es)? holding the lock: ([\d, ]+)\. Wait queue: ([\d, ]*)\./;
 // csvlog record start: "2026-10-09 00:22:10.100 UTC," (the timestamp is column 1).
-const RE_CSV_START = /^\d{4}-\d{2}-\d{2}[ T][\d:.]+ [A-Za-z0-9+:-]+,/;
+export const RE_CSV_START = /^\d{4}-\d{2}-\d{2}[ T][\d:.]+ [A-Za-z0-9+:-]+,/;
 // pid (column 4) of a csvlog row, tolerating quoted user/database names.
 const RE_CSV_PID = /^[^,]*,(?:"[^"]*"|[^,]*),(?:"[^"]*"|[^,]*),(\d+),/;
 const CSV_SEVERITIES = new Set([
@@ -122,7 +122,7 @@ const CSV_SEVERITIES = new Set([
 const MAX_RECORD_LINES = 200;
 
 /** Split one csvlog record into its fields (RFC 4180 quoting, "" escapes). */
-function parseCsvFields(rec: string): string[] {
+export function parseCsvFields(rec: string): string[] {
   const out: string[] = [];
   let cur = "";
   let inQ = false;
@@ -171,7 +171,7 @@ function recordAt(lines: string[], i: number): string {
  * misreading a field: message = severity + 2, detail = +3, application_name =
  * message + 9 (column 23). Returns null when the row is not that layout.
  */
-function csvColumns(fields: string[]): {
+export function csvColumns(fields: string[]): {
   user: string | null;
   detail: string;
   app: string | null;

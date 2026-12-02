@@ -75,6 +75,13 @@ const bytes = (n: number | null): string => {
   return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
 };
 
+/** Cancellations per day from the server log (counts only), under the timeout table. */
+function timeoutLogHtml(log: Analysis["sql"]["timeoutLog"]): string {
+  if (!log || log.total === 0) return "";
+  const rows = log.days.slice(0, 14).map((d) => ({ day: d.day, cancellations: d.count }));
+  return `<p>${esc(log.total)} statement-timeout cancellation(s) in the server log (${esc(log.coverage.method === "grep" ? "filtered read of the log files" : "newest log tails")}), newest days first:</p>${sqlTable(rows)}`;
+}
+
 function sqlTable(
   rows: SqlRow[],
   opts: { mono?: string[]; limit?: number; hide?: string[] } = {},
@@ -536,7 +543,10 @@ export const NAV_GROUPS = [
     ids: ["capabilities", "infra", "config", "seccfg", "hba", "extensions"],
   },
   { label: "Advisors", ids: ["adv-perf", "adv-sec"] },
-  { label: "Queries", ids: ["outliers", "calls", "queryio", "walbystatement", "jit", "traffic"] },
+  {
+    label: "Queries",
+    ids: ["outliers", "calls", "queryio", "timeoutrisk", "walbystatement", "jit", "traffic"],
+  },
   { label: "Access control (RLS)", ids: ["rls", "rlsunindexed", "rlsdeps"] },
   {
     label: "Tables & indexes",
@@ -560,6 +570,7 @@ export const NAV_GROUPS = [
       "deadtuples",
       "nevervacuumed",
       "hotupdates",
+      "tablechurn",
       "txid",
       "multixact",
       "sequences",
@@ -1403,6 +1414,20 @@ ${capabilitiesSection(a)}`,
           }),
         )
       : "",
+    timeoutrisk:
+      a.sql.timeoutRisk.length || (a.sql.timeoutLog?.total ?? 0) > 0
+        ? drill(
+            "timeoutrisk",
+            "Statements near their statement_timeout",
+            "slowest executions against the effective statement_timeout of the role that ran them (role-in-database, role, database, all roles, then the server value), plus statement-timeout cancellations counted from the server log",
+            (a.sql.timeoutRisk.length
+              ? sqlTable(a.sql.timeoutRisk, {
+                  mono: ["query"],
+                  hide: ["queryid", "max_frac", "mean_frac"],
+                })
+              : "") + timeoutLogHtml(a.sql.timeoutLog),
+          )
+        : "",
     walbystatement: a.sql.topByWal.length
       ? drill(
           "walbystatement",
@@ -1568,6 +1593,14 @@ ${capabilitiesSection(a)}`,
           "Low HOT-update ratio",
           "high-update tables where few UPDATEs were HOT (heap-only) - each non-HOT update adds an entry to every index and leaves a dead heap tuple; caused by an updated column that is indexed, or full pages (fillfactor)",
           sqlTable(a.sql.hotUpdates, { mono: ["table"], hide: ["schema"] }),
+        )
+      : "",
+    tablechurn: a.sql.tableChurn.length
+      ? drill(
+          "tablechurn",
+          "Table write churn",
+          "app tables with many writes per live row (inserts + updates + deletes since the stats reset) - rows rewritten over and over, often unchanged; the finding divides by the stats window",
+          sqlTable(a.sql.tableChurn, { mono: ["table"], hide: ["schema", "total_bytes"] }),
         )
       : "",
     txid: show.txid

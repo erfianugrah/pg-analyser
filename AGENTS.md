@@ -880,6 +880,44 @@ database, read-only):
   statement going down (evicted and re-entered) falls back alone. A reset
   followed by more calls than the baseline count is indistinguishable by the
   counters, which is why the reset instant is checked first.
+- **Effective statement_timeout per role** (work-pg-analyser#46,
+  `QUERIES.timeoutRisk`, `src/stmttimeout.ts`). Postgres docs (ALTER ROLE
+  page, read 2026-12-02 from docs.erfi.io /docs/postgres/sql-alterrole.md):
+  "database-role-specific settings override role-specific ones, which in turn
+  override database-specific ones", and settings for a specific database or
+  role "override settings for all roles"; all of them override postgresql.conf.
+  They apply only at login (SET ROLE does not process them) and live in
+  `pg_db_role_setting` (setrole 0 = all roles, setdatabase 0 = all databases;
+  `setconfig` is text[] of `name=value`). The query picks, per statement role,
+  role+database, then role, then database, then all roles, then the
+  `pg_settings` value, and converts the text to ms (bare number = ms; us, ms,
+  s, min, h, d); 0 is "disabled" and skipped. Verified on a scratch PG with a
+  role, a role-in-database, a database and an ALTER SYSTEM value (each came
+  back with the expected `timeout_src`). Not visible to it: a per-session SET
+  and a function-level SET (`pg_proc.proconfig`); the finding says so.
+  Cancelled statements never reach pg_stat_statements (a cancelled statement
+  is an ERROR, SQLSTATE 57014 `query_canceled`, errcodes appendix; message
+  text "canceling statement due to statement timeout", the same string
+  locklog.ts counts, confirmed against a scratch server's error), so the
+  server log is the only record of cancellations; `logGrepQuery` now also
+  fetches that line and `src/stmttimeout.ts` keeps counts per day and per role
+  (csvlog `user_name` or a `role@db` prefix) and never the STATEMENT line.
+  The analyser's own application_name is skipped. Real case that set the
+  thresholds: a PostgREST-called refresh at 41-48 s against a 60 s role
+  timeout (68-80%), a sibling refresh cancelled most hours.
+- **Table write churn** (work-pg-analyser#46, `QUERIES.tableChurn`,
+  `src/tablechurn.ts`): `pg_stat_user_tables` n_tup_ins + n_tup_upd +
+  n_tup_del over n_live_tup over the stats window days. Counters are
+  cumulative since the stats reset, so the rate needs `statsWindowDays`; a
+  report without one skips. Thresholds come from a 12-day window: a refresh
+  deleting and re-inserting a 1.1M-row table (84.6M inserts, 83.5M deletes,
+  153 writes per row, 12.7 per day), a 21.7k-row table with 1.94M updates
+  (90 per row, 7.5 per day), a 13.8k-row table with 0.99M updates (72 per row,
+  6.0 per day). low_hot_update_ratio did not fire for them (the updates were
+  mostly HOT): HOT still writes a new row version and leaves a dead tuple.
+  The no-op upsert remedies (IS DISTINCT FROM guard, anti-join, BEFORE UPDATE
+  trigger) are from https://erfi.dev/reference/postgres-redundant-writes/
+  (measured there: the DO UPDATE guard still locks every row).
 
 2026-11-09 additions (no-PAT report review, PG 17.6 project, 90 days of
 Grafana trends spanning three compute resizes; each shape re-run on

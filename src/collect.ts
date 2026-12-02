@@ -13,6 +13,7 @@ import { type Analysis, type DataApiPathUsage, MetricSample, type SqlRow } from 
 import { collectSplinterLints } from "./splinter.ts";
 import { logGrepQuery, logTailQuery, QUERIES, relationNamesQuery, withPgssSchema } from "./sql.ts";
 import { ManagementSqlRunner, type SqlRunner } from "./sqlrunner.ts";
+import { parseTimeoutLog } from "./stmttimeout.ts";
 import { computeSyncStatus } from "./sync.ts";
 import type { Transport } from "./transport.ts";
 
@@ -312,6 +313,8 @@ export async function collect(
     topByWal,
     visibilityMap,
     hotUpdates,
+    tableChurn,
+    timeoutRisk,
     publicSchemaCreate,
     secdefTriggerFns,
     replicationSlots,
@@ -397,6 +400,8 @@ export async function collect(
     sql("topByWal"),
     sql("visibilityMap"),
     sql("hotUpdates"),
+    sql("tableChurn"),
+    sql("timeoutRisk"),
     sql("publicSchemaCreate"),
     sql("secdefTriggerFns"),
     sql("replicationSlots"),
@@ -900,6 +905,7 @@ export async function collect(
   let lockWave: Analysis["sql"]["lockWave"] = null;
   let freezeLog: Analysis["sql"]["freezeLog"] = null;
   let restartLog: Analysis["sql"]["restartLog"] = null;
+  let timeoutLog: Analysis["sql"]["timeoutLog"] = null;
   if (logProbe?.readable && probeRows.length > 0 && canReadFile) {
     const CHUNK = 4_000_000;
     const RUN_BUDGET = 20_000_000;
@@ -963,6 +969,11 @@ export async function collect(
         }
         lockWave = summary;
         freezeLog = parseFreezeLog(text);
+        timeoutLog = parseTimeoutLog(text, {
+          method: "tail",
+          files: chunks.length,
+          bytesScanned: total,
+        });
         const tailRestarts = parseRestartLog(text);
         if (tailRestarts)
           restartLog = {
@@ -1022,6 +1033,18 @@ export async function collect(
         }
       }
       if (any) filesRead++;
+    }
+    // Statement-timeout cancellations from the same filtered read. A scan that
+    // read files and found none is a recorded zero (with its coverage), not an
+    // absent plane; a scan that read nothing leaves the tail result in place.
+    if (filesRead > 0) {
+      const cov = { method: "grep" as const, files: filesRead, bytesScanned: read, truncated };
+      timeoutLog = parseTimeoutLog(parts.join("\n"), cov) ?? {
+        total: 0,
+        days: [],
+        users: [],
+        coverage: cov,
+      };
     }
     const grepRestarts = parts.length ? parseRestartLog(parts.join("\n")) : null;
     if (grepRestarts)
@@ -1138,6 +1161,8 @@ export async function collect(
       topByWal,
       visibilityMap,
       hotUpdates,
+      tableChurn,
+      timeoutRisk,
       publicSchemaCreate,
       secdefTriggerFns,
       replicationSlots,
@@ -1170,6 +1195,7 @@ export async function collect(
       lockWave,
       freezeLog,
       restartLog,
+      timeoutLog,
     },
     metrics: { available: metricsText != null, samples },
     trends,

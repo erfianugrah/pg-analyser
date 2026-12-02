@@ -13,6 +13,8 @@ import {
 import { minorsBehind } from "./pgversions.ts";
 import { referencesOwnTable } from "./rls.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
+import { timeoutRiskFinding } from "./stmttimeout.ts";
+import { tableChurnFinding } from "./tablechurn.ts";
 import {
   detectResizes,
   type Point,
@@ -1539,6 +1541,22 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Client backends writing shared-buffer relation blocks themselves (pg_stat_io).
   const clientWrites = clientWriteFinding(a, winCaveat);
   if (clientWrites) out.push(clientWrites);
+  // Statements near (or past) their effective statement_timeout, and rows
+  // rewritten many times over (work-pg-analyser#46); both live in their own
+  // modules and skip on an analysis.json that predates the planes.
+  const timeoutRisk = timeoutRiskFinding(a, winCaveat);
+  if (timeoutRisk) out.push(timeoutRisk);
+  // Table counters only: not statsWindowDays, whose pg_stat_statements fallback
+  // dated these counters 15 minutes old on a live run (see tablechurn.ts).
+  const tableWin = parseIntervalDays(a.sql.tableStatsResetAge);
+  const churn = tableChurnFinding(
+    a,
+    tableWin,
+    tableWin != null && tableWin < THRESHOLDS.minStatsWindowDays
+      ? `Low confidence: table counters have only accumulated for ~${tableWin < 1 ? `${Math.round(tableWin * 24)}h` : `${tableWin.toFixed(1)}d`} (< ${THRESHOLDS.minStatsWindowDays}d); re-check after a full workload cycle before acting.`
+      : null,
+  );
+  if (churn) out.push(churn);
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.

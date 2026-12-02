@@ -438,6 +438,7 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   },
   autovacuum_overdue: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   low_hot_update_ratio: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
+  table_write_churn: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   multixact_wraparound: {
     clause: "no-metric",
     why: "pg_stat_user_tables relminmxid age; no metric family",
@@ -534,6 +535,14 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   lock_forensics: { clause: "no-metric", why: "pg_stat_activity SQL; no metric family" },
   lock_wave: { clause: "no-metric", why: "pg_stat_activity SQL; no metric family" },
   statement_timeout_burst: {
+    clause: "no-metric",
+    why: "server-log parse; no metric family",
+  },
+  statement_timeout_headroom: {
+    clause: "no-metric",
+    why: "pg_stat_statements SQL plus a server-log parse; no metric family",
+  },
+  statement_timeout_cancellations: {
     clause: "no-metric",
     why: "server-log parse; no metric family",
   },

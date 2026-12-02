@@ -96,6 +96,8 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       topByWal: [],
       visibilityMap: [],
       hotUpdates: [],
+      tableChurn: [],
+      timeoutRisk: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],
@@ -131,6 +133,7 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       lockWave: null,
       freezeLog: null,
       restartLog: null,
+      timeoutLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],
@@ -1061,6 +1064,8 @@ describe("renderSummary", () => {
         topByWal: [],
         visibilityMap: [],
         hotUpdates: [],
+        tableChurn: [],
+        timeoutRisk: [],
         publicSchemaCreate: [],
         secdefTriggerFns: [],
         replicationSlots: [],
@@ -1094,6 +1099,7 @@ describe("renderSummary", () => {
         lockWave: null,
         freezeLog: null,
         restartLog: null,
+        timeoutLog: null,
         dbSizeBytes: null,
         bloatExact: [],
         indexAdvisor: [],
@@ -1412,6 +1418,32 @@ function kitchenSink(): Analysis {
   s.deadTuples = [{ schema: "app", table: "app.t1", dead: 50000, overdue: true }];
   s.neverVacuumed = [{ schema: "app", table: "app.t4", rows: 20000 }];
   s.hotUpdates = [{ schema: "app", table: "app.t1", hot_pct: 2, updates: 90000 }];
+  s.tableChurn = [
+    {
+      schema: "app",
+      table: "app.t1",
+      live_rows: 21700,
+      inserts: 20000,
+      updates: 1940000,
+      hot_updates: 1700000,
+      deletes: 0,
+      total_bytes: 40000000,
+      writes_per_row: 90.3,
+    },
+  ];
+  s.timeoutRisk = [
+    {
+      queryid: "9",
+      role: "api_role",
+      calls: 1800,
+      mean_ms: 44100,
+      max_ms: 48200,
+      timeout_ms: 60000,
+      timeout_src: "role",
+      rpc_fn: null,
+      query: "select app.refresh_events()",
+    },
+  ];
   s.txidWraparound = [{ table: "app.t1", xid_age: 1_700_000_000, remaining: 400_000_000 }];
   s.databaseFreezeAge = [{ datname: "postgres", xid_age: 1_700_000_000, remaining: 4e8 }];
   s.multixactWraparound = [{ schema: "app", table: "app.t1", mxid_age: 9e8 }];
@@ -1571,8 +1603,10 @@ const KITCHEN_SINK_IDS = [
   "slots",
   "storage",
   "summary",
+  "tablechurn",
   "tableio",
   "tables",
+  "timeoutrisk",
   "traffic",
   "trends",
   "txid",
@@ -1582,4 +1616,4 @@ const KITCHEN_SINK_IDS = [
   "walbystatement",
   "xmin",
 ];
-const KITCHEN_SINK_COUNTS = { tr: 137, findings: 32, svg: 8, moreRows: 1 };
+const KITCHEN_SINK_COUNTS = { tr: 141, findings: 34, svg: 8, moreRows: 1 };

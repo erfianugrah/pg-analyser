@@ -468,6 +468,11 @@ export const Analysis = z.object({
     // High-update app tables with a low HOT-update ratio (index write-
     // amplification + bloat). Back-compat default.
     hotUpdates: SqlRows.default([]),
+    // Table write churn (writes per live row per day) and statements near their
+    // effective statement_timeout (work-pg-analyser#46). Back-compat defaults:
+    // an older analysis.json lacks both, so the findings skip.
+    tableChurn: SqlRows.default([]),
+    timeoutRisk: SqlRows.default([]),
     // Whether the PUBLIC role can CREATE in schema public. Back-compat default.
     publicSchemaCreate: SqlRows.default([]),
     // SECURITY DEFINER trigger functions (excluded from the RPC-exec lints).
@@ -592,6 +597,24 @@ export const Analysis = z.object({
         antiWraparoundVacuums: z.number(),
         relations: z.array(z.string()),
         samples: z.array(z.string()),
+      })
+      .nullable()
+      .default(null),
+    // Statement-timeout cancellations counted per day from the same server-log
+    // read (stmttimeout.ts). Counts and role names only - never query text.
+    timeoutLog: z
+      .object({
+        total: z.number(),
+        /** Newest days first, date as logged (server timezone). */
+        days: z.array(z.object({ day: z.string(), count: z.number() })),
+        /** Roles from the log line (csvlog user_name or a %u@%d prefix); empty when the format has none. */
+        users: z.array(z.object({ user: z.string(), count: z.number() })),
+        coverage: z.object({
+          method: z.enum(["grep", "tail"]),
+          files: z.number().optional(),
+          bytesScanned: z.number().optional(),
+          truncated: z.boolean().optional(),
+        }),
       })
       .nullable()
       .default(null),

@@ -27,6 +27,7 @@ export const PGSS_KEYS = [
   "indexAdvisor",
   "topByWal",
   "jitTopStatements",
+  "timeoutRisk",
 ] as const;
 
 // Rewrite the pgss planes for a resolved extension schema. The schema comes
@@ -430,6 +431,85 @@ export const QUERIES = {
       and query !~* '${NOT_APP_STATEMENT}'
       and calls >= 20
     order by temp_blks_written desc, shared_blks_read desc, stddev_exec_time desc
+    limit 20`,
+
+  // Statements close to their role's effective statement_timeout
+  // (work-pg-analyser#46). A cancelled statement never reaches
+  // pg_stat_statements, so what is visible here are the near-misses. The
+  // effective timeout follows Postgres' precedence for session defaults
+  // (ALTER ROLE page): role+database, then role, then database, then ALL
+  // roles (pg_db_role_setting rows; setrole / setdatabase 0 = all), then the
+  // server value from pg_settings (unit ms). The value text is converted to
+  // ms here (bare number = ms; us/ms/s/min/h/d) so the 50% cut and the
+  // ordering run server-side; a value that does not parse is skipped, as is 0
+  // (disabled). Only the current database's statements. A per-session SET or a
+  // function-level SET (pg_proc.proconfig) is not visible to this query. The
+  // 50% / calls >= 5 cuts are looser than or equal to the finding's lines
+  // (THRESHOLDS.timeoutRiskMaxFrac / timeoutRiskMinCalls), which are applied in
+  // findings; keep them in step.
+  timeoutRisk: /* sql */ `
+    with cfg as (
+      select setrole, setdatabase,
+        (select substring(c from '^[^=]*=(.*)$')
+           from unnest(setconfig) c
+          where lower(split_part(c, '=', 1)) = 'statement_timeout'
+          limit 1) as v
+      from pg_db_role_setting
+    ), st as (
+      select userid, dbid, queryid, calls, mean_exec_time, max_exec_time, query
+      from extensions.pg_stat_statements
+      where ${APP_QUERY}
+        and query !~* '${NOT_APP_STATEMENT}'
+        and calls >= 5
+        and dbid = (select oid from pg_database where datname = current_database())
+    ), eff as (
+      select st.*,
+        coalesce(o.v, (select setting from pg_settings where name = 'statement_timeout')) as raw,
+        case
+          when o.v is null then 'server'
+          when o.setrole <> 0 and o.setdatabase <> 0 then 'role in database'
+          when o.setrole <> 0 then 'role'
+          when o.setdatabase <> 0 then 'database'
+          else 'all roles'
+        end as src
+      from st
+      left join lateral (
+        select c.v, c.setrole, c.setdatabase
+        from cfg c
+        where c.v is not null
+          and c.setrole in (st.userid, 0)
+          and c.setdatabase in (st.dbid, 0)
+        order by (c.setrole <> 0 and c.setdatabase <> 0) desc,
+                 (c.setrole <> 0) desc,
+                 (c.setdatabase <> 0) desc
+        limit 1
+      ) o on true
+    ), ms as (
+      select eff.*,
+        case when raw ~ '^\\s*[0-9]+(\\.[0-9]+)?\\s*(us|ms|s|min|h|d)?\\s*$'
+          then substring(raw from '^\\s*([0-9.]+)')::numeric
+            * case lower(coalesce(substring(raw from '([a-zA-Z]+)\\s*$'), 'ms'))
+                when 'us' then 0.001 when 's' then 1000 when 'min' then 60000
+                when 'h' then 3600000 when 'd' then 86400000 else 1 end
+        end as timeout_ms
+      from eff
+    )
+    select
+      queryid::text as queryid,
+      (select rolname from pg_roles where oid = userid) as role,
+      calls,
+      round(mean_exec_time::numeric, 2) as mean_ms,
+      round(max_exec_time::numeric, 2) as max_ms,
+      round(timeout_ms, 0) as timeout_ms,
+      src as timeout_src,
+      round((max_exec_time / timeout_ms)::numeric, 3) as max_frac,
+      round((mean_exec_time / timeout_ms)::numeric, 3) as mean_frac,
+      ${RPC_FN_SQL} as rpc_fn,
+      left(regexp_replace(query, '\\s+', ' ', 'g'), 160) as query
+    from ms
+    where timeout_ms > 0
+      and max_exec_time >= 0.5 * timeout_ms
+    order by max_exec_time / timeout_ms desc
     limit 20`,
 
   // index_advisor recommendations for the heaviest statements. Runs Supabase's
@@ -1769,6 +1849,33 @@ export const QUERIES = {
     order by s.n_tup_upd desc
     limit 20`,
 
+  // Table write churn (work-pg-analyser#46): rows rewritten many times over.
+  // pg_stat_user_tables counters are cumulative since the stats reset, so the
+  // finding divides by the stats window. Floors here (10k live rows or 1M
+  // total writes) keep tiny queue/state tables out; the finding applies its
+  // own lines (THRESHOLDS.churn*). n_live_tup is the stats collector's
+  // estimate. App schemas only.
+  tableChurn: /* sql */ `
+    select
+      n.nspname as schema,
+      n.nspname || '.' || c.relname as "table",
+      s.n_live_tup as live_rows,
+      s.n_tup_ins as inserts,
+      s.n_tup_upd as updates,
+      s.n_tup_hot_upd as hot_updates,
+      s.n_tup_del as deletes,
+      pg_total_relation_size(c.oid) as total_bytes,
+      round((s.n_tup_ins + s.n_tup_upd + s.n_tup_del)::numeric
+        / greatest(s.n_live_tup, 1), 1) as writes_per_row
+    from pg_stat_user_tables s
+    join pg_class c on c.oid = s.relid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname not in (${NON_APP_SCHEMAS_SQL})
+      and (s.n_tup_ins + s.n_tup_upd + s.n_tup_del)::numeric / greatest(s.n_live_tup, 1) >= 5
+      and (s.n_live_tup >= 10000 or s.n_tup_ins + s.n_tup_upd + s.n_tup_del >= 1000000)
+    order by writes_per_row desc
+    limit 20`,
+
   // Whether the PUBLIC pseudo-role can CREATE objects in schema public. grantee
   // 0 = PUBLIC in aclexplode. Modern Postgres (15+) revokes this by default, but
   // older / migrated / manually-granted databases still allow any role to create
@@ -1822,8 +1929,13 @@ export function logTailQuery(filename: string, size: number, chunk: number): str
 export const RESTART_LINE_PATTERN =
   "shutdown request|checkpoint starting: shutdown|checkpoint complete|database system is shut down|database system was shut down at|shutdown was interrupted|database system was interrupted|not properly shut down";
 
+/** The statement-timeout cancellation line (SQLSTATE 57014 query_canceled),
+ * parsed by stmttimeout.ts. Same text locklog.ts counts in the lock-wave tails. */
+export const TIMEOUT_CANCEL_PATTERN = "canceling statement due to statement timeout";
+
 /**
- * Filtered read of one window of a server-log file for restart lines. Same
+ * Filtered read of one window of a server-log file for restart lines and
+ * statement-timeout cancellations. Same
  * allowlist and integer inlining as logTailQuery; the filter runs server-side
  * so only matching lines cross the wire (a 16 MB window returns a few KB).
  * A line split across two windows is lost - restart lines are a handful per
@@ -1833,7 +1945,7 @@ export function logGrepQuery(filename: string, offset: number, len: number): str
   const safe = filename.replace(/[^A-Za-z0-9._-]/g, "");
   const off = Math.max(0, Math.floor(offset));
   const n = Math.max(0, Math.floor(len));
-  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}'`;
+  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}'`;
 }
 
 /** Resolve relids (integer OIDs) to schema.table names in the same superuser session. */

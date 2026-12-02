@@ -71,6 +71,8 @@ function base(): Analysis {
       topByWal: [],
       visibilityMap: [],
       hotUpdates: [],
+      tableChurn: [],
+      timeoutRisk: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],
@@ -104,6 +106,7 @@ function base(): Analysis {
       lockWave: null,
       freezeLog: null,
       restartLog: null,
+      timeoutLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],
@@ -5408,5 +5411,55 @@ describe("Analysis back-compat: planes added 2026-12-02", () => {
     const f = deriveFindings(a);
     expect(f.some((x) => x.heuristicId === "client_backend_writes_high")).toBe(false);
     expect(f.find((x) => x.heuristicId === "cache_hit_low")?.evidence).toBeUndefined();
+  });
+});
+
+describe("timeout headroom and write churn wiring (work-pg-analyser#46)", () => {
+  test("deriveFindings emits both from their planes", () => {
+    const a = base();
+    a.sql.tableStatsResetAge = "12 days";
+    a.sql.timeoutRisk = [
+      {
+        queryid: "1",
+        role: "api_role",
+        calls: 1800,
+        mean_ms: 44_100,
+        max_ms: 48_200,
+        timeout_ms: 60_000,
+        timeout_src: "role",
+        rpc_fn: null,
+        query: "select app.refresh_events()",
+      },
+    ];
+    a.sql.tableChurn = [
+      {
+        table: "app.events",
+        live_rows: 1_100_000,
+        inserts: 84_600_000,
+        updates: 0,
+        hot_updates: 0,
+        deletes: 83_500_000,
+        total_bytes: 900_000_000,
+      },
+    ];
+    const f = deriveFindings(a);
+    expect(f.some((x) => x.heuristicId === "statement_timeout_headroom")).toBe(true);
+    expect(f.some((x) => x.heuristicId === "table_write_churn")).toBe(true);
+  });
+
+  test("an analysis.json from before the planes parses and both findings skip", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.tableChurn;
+    delete raw.sql.timeoutRisk;
+    delete raw.sql.timeoutLog;
+    raw.sql.tableStatsResetAge = "12 days";
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.tableChurn).toEqual([]);
+    expect(a.sql.timeoutRisk).toEqual([]);
+    expect(a.sql.timeoutLog).toBeNull();
+    const f = deriveFindings(a);
+    expect(f.some((x) => x.heuristicId === "statement_timeout_headroom")).toBe(false);
+    expect(f.some((x) => x.heuristicId === "statement_timeout_cancellations")).toBe(false);
+    expect(f.some((x) => x.heuristicId === "table_write_churn")).toBe(false);
   });
 });

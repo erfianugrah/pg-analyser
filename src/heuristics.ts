@@ -319,6 +319,38 @@ export const THRESHOLDS = {
    * this many rows read per sequential scan (seq_tup_read / seq_scan); below
    * it, frequent scans of a small table are often the cheapest plan -> low. */
   seqScanMedRowsPerScan: 100_000,
+  /** statement_timeout_headroom: a statement whose slowest execution
+   * (pg_stat_statements.max_exec_time) reached this share of its role's
+   * EFFECTIVE statement_timeout is one slow day from being cancelled. 75%
+   * leaves the 25% a cold cache or a busy hour can add; the real case this was
+   * written from ran 41-48 s calls against a 60 s fuse (68-80%) while a sibling
+   * was cancelled most hours. med when the MEAN is already at timeoutRiskMeanFrac
+   * (slow on every call, not just once) or the log shows cancellations. The call
+   * floor keeps a one-off maintenance run out; keep it equal to the `calls >=` in
+   * QUERIES.timeoutRisk. */
+  timeoutRiskMaxFrac: 0.75,
+  timeoutRiskMeanFrac: 0.5,
+  timeoutRiskMinCalls: 5,
+  /** statement_timeout_cancellations: log lines needed before the log alone is
+   * a finding (a lone cancel is often a person at a console); med at the count
+   * of one a day for a day, or on 3 days with any. */
+  timeoutCancelMin: 5,
+  timeoutCancelMedCount: 24,
+  /** table_write_churn: (inserts + updates + deletes) / live rows / stats-window
+   * days at or above this is a table whose rows are rewritten several times a
+   * day. 5 sits under the lowest of the three tables the rule was written from
+   * (a 12-day window: a refresh deleting and re-inserting 1.1M rows at 12.7
+   * writes per row per day; 21.7k rows updated 90 times each, 7.5 per day; 13.8k
+   * rows updated 72 times each, 6.0 per day) and above ordinary tables, where a
+   * row changes a few times in its life. Heartbeat, counter and queue tables
+   * legitimately exceed it, hence low by default; med at churnMedMultiple x it.
+   * Floors: >= churnMinLiveRows live rows AND churnMinBytes on disk, or
+   * churnMinTotalWrites writes, so small state tables stay out. */
+  churnPerRowPerDay: 5,
+  churnMedMultiple: 4,
+  churnMinLiveRows: 10_000,
+  churnMinBytes: 8 * 1024 * 1024,
+  churnMinTotalWrites: 1_000_000,
 } as const;
 
 export type Plane =
@@ -1106,6 +1138,31 @@ export const HEURISTICS: Record<string, Heuristic> = {
     ],
     reviewed: R,
   },
+  table_write_churn: {
+    id: "table_write_churn",
+    plane: "Vacuum",
+    sql: "-- writes per live row for one table (counters are cumulative since the stats reset):\nSELECT n_live_tup, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del,\n  round((n_tup_ins + n_tup_upd + n_tup_del)::numeric / greatest(n_live_tup, 1), 1) AS writes_per_row\nFROM pg_stat_user_tables WHERE relid = '<schema>.<table>'::regclass;\n-- find the writer: which statements write this table\nSELECT calls, rows, left(query, 120) FROM pg_stat_statements WHERE query ILIKE '%<table>%' ORDER BY calls DESC LIMIT 10;",
+    howToVerify:
+      "Reset the table's counters with pg_stat_reset_single_table_counters('<schema>.<table>'::regclass), run a normal day of workload, and read n_tup_ins, n_tup_upd and n_tup_del again: writes per live row per day should fall to the table's real change rate. With no-op upserts fixed, n_tup_upd should drop while the row count stays the same.",
+    whyItMatters:
+      "Postgres compares nothing before an UPDATE or an upsert: a row re-sent with the same values is written again as a new row version, with WAL, new index entries (unless the update is HOT) and a dead tuple for vacuum. A table whose rows are each written many times a day is paying that on every pass, which shows as WAL volume, autovacuum load and write I/O with no change in the data. low_hot_update_ratio does not see it, because mostly-HOT updates still rewrite the row. The pattern in the data this rule was written from was a client re-sending already-stored rows every few minutes, and a refresh that deleted and re-inserted a million rows on every run.",
+    remediation:
+      "Find the writer (pg_stat_statements for statements naming the table, or the app's sync job) and stop it re-sending unchanged rows: filter the batch against the table before the write, add IS DISTINCT FROM to the ON CONFLICT DO UPDATE ... WHERE clause (which still locks every row), or install a BEFORE UPDATE trigger that returns NULL for unchanged rows (suppress_redundant_updates_trigger() for a plain row). For delete-and-reinsert refreshes, apply only the difference. Legitimate churn (counters, heartbeats, queues) belongs in a small table, not next to bulk data.",
+    docUrl: "https://erfi.dev/reference/postgres-redundant-writes/",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "INSERT ... ON CONFLICT: DO UPDATE locks every conflicting row",
+        url: `${PG}sql-insert.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "suppress_redundant_updates_trigger()",
+        url: `${PG}functions-trigger.html`,
+      },
+    ],
+    reviewed: R,
+  },
   txid_wraparound: {
     id: "txid_wraparound",
     plane: "Vacuum",
@@ -1332,6 +1389,51 @@ export const HEURISTICS: Record<string, Heuristic> = {
     howToVerify:
       "Re-run after the fix window: the scanned log window should show no waiting/cancellation bursts. Confirm migrations now fail fast (lock timeout in the migration session) instead of stalling readers.",
     docUrl: "https://www.postgresql.org/docs/current/explicit-locking.html",
+    reviewed: R,
+  },
+  statement_timeout_headroom: {
+    id: "statement_timeout_headroom",
+    plane: "Query",
+    sql: "-- the slowest executions against the role's fuse (reset the counters first to measure from now):\nSELECT calls, round(mean_exec_time) AS mean_ms, round(max_exec_time) AS max_ms, left(query, 120)\nFROM pg_stat_statements ORDER BY max_exec_time DESC LIMIT 10;\n-- what the role gets at login:\nSELECT setrole::regrole, setdatabase, setconfig FROM pg_db_role_setting;",
+    howToVerify:
+      "Call pg_stat_statements_reset() (or reset the statement's own entry with its userid, dbid and queryid), let the workload run through its slowest period, and read max_exec_time again: it should stay well under the role's statement_timeout (below 50% is a comfortable margin). With log access, count 'canceling statement due to statement timeout' per day: it should be zero.",
+    whyItMatters:
+      "A statement that takes 41-48 s against a 60 s statement_timeout works until the day the table is a little bigger, the cache a little colder or a lock holds it a few seconds, and then it is cancelled and the caller gets an error. Cancelled statements never reach pg_stat_statements, so this view sees only the executions that finished in time: the near-misses are the visible part of the problem, and a sibling statement that is already over the line leaves no trace there at all. A cancelled refresh or sync also does no work, so the next run starts from the same place and is as slow.",
+    remediation:
+      "Make the statement cheaper before touching the fuse: index the filter or join it scans on, split the work into batches that each finish in a fraction of the timeout, or stop recomputing what did not change. If the work cannot be made cheaper, move it off the request path (a scheduled job or a worker with its own role and a longer statement_timeout set for that role or with SET LOCAL), rather than raising the timeout of the role that serves requests. Check the server log for cancellations of the same statement when it is readable.",
+    docUrl: `${PG}runtime-config-client.html#GUC-STATEMENT-TIMEOUT`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "ALTER ROLE: how role and database settings combine",
+        url: `${PG}sql-alterrole.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "pg_stat_statements: max_exec_time",
+        url: `${PG}pgstatstatements.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  statement_timeout_cancellations: {
+    id: "statement_timeout_cancellations",
+    plane: "Query",
+    sql: "-- count cancellations per day from the server log (csvlog or stderr), or in the Supabase Logs Explorer:\nselect timestamp, log_attributes['parsed.user_name'] as role, event_message\nfrom logs where source = 'postgres_logs'\n  and event_message ilike '%canceling statement due to statement timeout%'\norder by timestamp desc limit 100;",
+    howToVerify:
+      "Re-scan the server log after a full workload cycle: the per-day count of 'canceling statement due to statement timeout' should drop to zero. The STATEMENT line after each ERROR line names the cancelled query when log_min_error_statement allows it.",
+    whyItMatters:
+      "Each cancellation is a statement that ran for the whole statement_timeout and then did nothing: the caller got SQLSTATE 57014 (query_canceled) and the work is rolled back. pg_stat_statements does not record cancelled executions, so the log is the only place this shows. Cancellations on many days point to a statement that is routinely too slow for its role's fuse, not to one bad minute (a burst in one 10-minute window is reported as statement_timeout_burst).",
+    remediation:
+      "Find the cancelled statements (the log's STATEMENT lines, or the role in the evidence) and either make them cheaper (index, batching, less recomputation) or run them under a role or session with a longer statement_timeout, away from the request path. Raising the timeout of the role that serves user requests moves the failure into pool exhaustion.",
+    docUrl: `${PG}runtime-config-client.html#GUC-STATEMENT-TIMEOUT`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL error codes: 57014 query_canceled",
+        url: `${PG}errcodes-appendix.html`,
+      },
+    ],
     reviewed: R,
   },
   statement_timeout_burst: {
