@@ -2270,6 +2270,96 @@ export const QUERIES = {
 
   // Maintenance-signal planes (work-pg-analyser#58 H1): src/maintsql.ts.
   ...MAINT_QUERIES,
+
+  // Lock-table headroom (work-pg-analyser#54), three planes read by
+  // locktable.ts. lockCapacity: the settings behind the nominal slot counts
+  // max_locks_per_transaction / max_pred_locks_per_transaction x (MaxBackends +
+  // max_prepared_transactions) - MaxBackends is not a setting, so its parts
+  // come back (autovacuum_worker_slots exists from PG18, autovacuum_max_workers
+  // before; the absent one is NULL) - plus the isolation defaults (server
+  // setting, and any database-in-this-database or role setting from
+  // pg_db_role_setting). pg_settings and pg_db_role_setting are readable by
+  // every role, so both SQL tiers run it.
+  lockCapacity: /* sql */ `
+    select
+      current_setting('server_version_num')::int as server_version_num,
+      max(setting) filter (where name = 'max_locks_per_transaction') as max_locks_per_transaction,
+      max(context) filter (where name = 'max_locks_per_transaction') as max_locks_context,
+      max(setting) filter (where name = 'max_connections') as max_connections,
+      max(setting) filter (where name = 'max_prepared_transactions') as max_prepared_transactions,
+      max(setting) filter (where name = 'max_pred_locks_per_transaction') as max_pred_locks_per_transaction,
+      max(setting) filter (where name = 'max_pred_locks_per_relation') as max_pred_locks_per_relation,
+      max(setting) filter (where name = 'max_pred_locks_per_page') as max_pred_locks_per_page,
+      max(setting) filter (where name = 'autovacuum_max_workers') as autovacuum_max_workers,
+      max(setting) filter (where name = 'autovacuum_worker_slots') as autovacuum_worker_slots,
+      max(setting) filter (where name = 'max_worker_processes') as max_worker_processes,
+      max(setting) filter (where name = 'max_wal_senders') as max_wal_senders,
+      max(setting) filter (where name = 'default_transaction_isolation') as default_isolation,
+      max(setting) filter (where name = 'log_error_verbosity') as log_error_verbosity,
+      (select string_agg(
+          (case
+            when s.setrole <> 0 and s.setdatabase <> 0 then 'role ' || r.rolname || ' in this database'
+            when s.setrole <> 0 then 'role ' || r.rolname
+            when s.setdatabase <> 0 then 'this database'
+            else 'all roles'
+          end) || ': ' || split_part(c.cfg, '=', 2), '; ')
+        from pg_db_role_setting s
+        left join pg_roles r on r.oid = s.setrole
+        cross join lateral unnest(s.setconfig) as c(cfg)
+        where c.cfg like 'default_transaction_isolation=%'
+          and s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
+      ) as isolation_overrides
+    from pg_settings
+    where name in (
+      'max_locks_per_transaction', 'max_connections', 'max_prepared_transactions',
+      'max_pred_locks_per_transaction', 'max_pred_locks_per_relation', 'max_pred_locks_per_page',
+      'autovacuum_max_workers', 'autovacuum_worker_slots', 'max_worker_processes',
+      'max_wal_senders', 'default_transaction_isolation', 'log_error_verbosity')`,
+
+  // lockRelations: the relations a whole-scope drop, restore or ownership change
+  // would lock, by relkind and scope. 'all' = every schema but the system
+  // catalogs (pg_catalog, information_schema, pg_toast) and temp relations;
+  // 'app' = the same minus the managed schemas (NON_APP_SCHEMAS). relkind 't'
+  // counts the tables that own a TOAST table (reltoastrelid <> 0, attributed to
+  // the owner's schema): each has exactly one TOAST table and one TOAST index
+  // (verified on PG 17: 640 toast tables, 640 toast indexes).
+  lockRelations: /* sql */ `
+    select s.scope, c.relkind::text as relkind, count(*)::bigint as n
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    cross join (values ('all'), ('app')) as s(scope)
+    where c.relkind in ('r', 'p', 'm', 'v', 'f', 'i', 'I', 'S')
+      and c.relpersistence <> 't'
+      and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+      and (s.scope = 'all' or n.nspname not in (${NON_APP_SCHEMAS_SQL}))
+    group by s.scope, c.relkind
+    union all
+    select s.scope, 't' as relkind, count(*)::bigint as n
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    cross join (values ('all'), ('app')) as s(scope)
+    where c.reltoastrelid <> 0
+      and c.relpersistence <> 't'
+      and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+      and (s.scope = 'all' or n.nspname not in (${NON_APP_SCHEMAS_SQL}))
+    group by s.scope`,
+
+  // predLocks: serializable predicate locks (SIReadLock) held right now. One
+  // pg_locks row per (lock target, transaction); the target table is fixed at
+  // N slots and the row table at 2N (predicate.c PredicateLockShmemSize), so the
+  // distinct targets and the rows are both returned. pg_locks is readable by
+  // every role and shows the whole server's locks.
+  predLocks: /* sql */ `
+    select
+      count(*)::bigint as siread_rows,
+      (select count(*) from (
+        select distinct locktype, database, relation, page, tuple
+        from pg_locks where mode = 'SIReadLock') t)::bigint as targets,
+      count(*) filter (where locktype = 'relation')::bigint as relation_locks,
+      count(*) filter (where locktype = 'page')::bigint as page_locks,
+      count(*) filter (where locktype = 'tuple')::bigint as tuple_locks
+    from pg_locks
+    where mode = 'SIReadLock'`,
 } as const;
 
 export type QueryKey = keyof typeof QUERIES;
@@ -2329,10 +2419,17 @@ export const COLLATION_LINE_PATTERN =
 export const CORRUPTION_LINE_PATTERN =
   'needs to be frozen|from before (relfrozenxid|relminmxid|xid cutoff|multi freeze cutoff)|contains update XID|could not access status of transaction|invalid page in block|page verification failed|could not read blocks? [0-9]+|missing chunk number|unexpected chunk (number|size)|contains (unexpected zero|corrupted) page|,(ERROR|FATAL|PANIC|WARNING),XX00[12],|"state_code":"XX00[12]"|XX00[12] [^:]*(ERROR|FATAL|PANIC|WARNING):|while (scanning|vacuuming|cleaning up|truncating) (block|relation|index)';
 
+/** The lock-table exhaustion hint (SQLSTATE 53200), parsed by locktable.ts:
+ * `increase max_locks_per_transaction` (PG15), `increase "max_locks_per_transaction"`
+ * (PG17+), `increase ""max_...""` (csvlog) and `increase \"max_...\"` (jsonlog),
+ * for the regular lock table and the predicate-lock table. Anchored on the hint
+ * wording so a line that only names the setting is not fetched. */
+export const LOCK_TABLE_PATTERN = "increase .{0,4}max_(pred_)?locks_per_transaction";
+
 /**
  * Filtered read of one window of a server-log file for restart lines,
- * statement-timeout cancellations, data-corruption signatures and collation
- * version warnings. Same
+ * statement-timeout cancellations, data-corruption signatures, collation
+ * version warnings and lock-table exhaustion hints. Same
  * allowlist and integer inlining as logTailQuery; the filter runs server-side
  * so only matching lines cross the wire (a 16 MB window returns a few KB).
  * A line split across two windows is lost - restart lines are a handful per
@@ -2342,7 +2439,7 @@ export function logGrepQuery(filename: string, offset: number, len: number): str
   const safe = filename.replace(/[^A-Za-z0-9._-]/g, "");
   const off = Math.max(0, Math.floor(offset));
   const n = Math.max(0, Math.floor(len));
-  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}|${CORRUPTION_LINE_PATTERN}|${COLLATION_LINE_PATTERN}'`;
+  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}|${CORRUPTION_LINE_PATTERN}|${COLLATION_LINE_PATTERN}|${LOCK_TABLE_PATTERN}'`;
 }
 
 /** Resolve relids (integer OIDs) to schema.table names in the same superuser session. */

@@ -9,6 +9,7 @@ import {
   statsWindowDays,
 } from "../findings.ts";
 import { THRESHOLDS } from "../heuristics.ts";
+import { lockCapacityRows } from "../locktable.ts";
 import { EMPTY_OVERLAY, type Overlay } from "../overlay.ts";
 import type { Advisor, Analysis, SqlRow } from "../schemas.ts";
 import { mdInline, mdToHtml } from "./markdown.ts";
@@ -593,6 +594,7 @@ export const NAV_GROUPS = [
       "longrunning",
       "locks",
       "lockwave",
+      "lockcapacity",
       "blocking",
     ],
   },
@@ -1793,6 +1795,14 @@ ${capabilitiesSection(a)}`,
           "Lock-wait log (retrospective)",
           "per-minute buckets parsed from server logs: waits, timeout cancels, deadlocks - the only on-box record of a transient lock-queue cascade, separate from the live snapshot above",
           sqlTable(a.sql.lockWave!.buckets, {}),
+        )
+      : "",
+    lockcapacity: findings.some((f) => f.anchor === "#lockcapacity")
+      ? drill(
+          "lockcapacity",
+          "Lock-table capacity",
+          "nominal slots in the shared lock tables (regular and serializable predicate locks), the relations a whole-schema single-transaction operation would lock, and any 'out of shared memory' errors in the server log",
+          sqlTable(lockCapacityRows(a), { mono: ["value"] }),
         )
       : "",
     blocking: show.blocking

@@ -584,6 +584,18 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_notification_queue_usage() SQL; no metric family",
   },
+  lock_table_headroom: {
+    clause: "no-metric",
+    why: "pg_settings + pg_class counts; the corpus has no lock-setting or pg_locks_count family",
+  },
+  lock_table_exhausted: {
+    clause: "no-metric",
+    why: "server-log parse (SQLSTATE 53200); no metric family",
+  },
+  pred_lock_headroom: {
+    clause: "no-metric",
+    why: "pg_locks SIReadLock rows against pg_settings; the corpus has no pg_locks_count family",
+  },
   // --- Cron plane ---
   cron_job_failing: { clause: "no-metric", why: "cron.job_run_details SQL; no metric family" },
   cron_job_overrun: { clause: "no-metric", why: "cron.job_run_details SQL; no metric family" },

@@ -5,6 +5,7 @@ import { fetchDataApiUsage } from "./dataapi.ts";
 import { parseFreezeLog } from "./freezelog.ts";
 import { THRESHOLDS } from "./heuristics.ts";
 import { parseLockLog } from "./locklog.ts";
+import { parseLockTableLog } from "./locktable.ts";
 import { type Logger, log } from "./log.ts";
 import { Management } from "./management.ts";
 import { parsePrometheus } from "./metrics.ts";
@@ -327,6 +328,9 @@ export async function collect(
     hotUpdates,
     tableChurn,
     timeoutRisk,
+    lockCapacity,
+    lockRelations,
+    predLocks,
     publicSchemaCreate,
     secdefTriggerFns,
     replicationSlots,
@@ -420,6 +424,9 @@ export async function collect(
     sql("hotUpdates"),
     sql("tableChurn"),
     sql("timeoutRisk"),
+    sql("lockCapacity"),
+    sql("lockRelations"),
+    sql("predLocks"),
     sql("publicSchemaCreate"),
     sql("secdefTriggerFns"),
     sql("replicationSlots"),
@@ -971,6 +978,7 @@ export async function collect(
   let timeoutLog: Analysis["sql"]["timeoutLog"] = null;
   let corruptionLog: Analysis["sql"]["corruptionLog"] = null;
   let collationLog: Analysis["sql"]["collationLog"] = null;
+  let lockTableLog: Analysis["sql"]["lockTableLog"] = null;
   if (logProbe?.readable && probeRows.length > 0 && canReadFile) {
     const CHUNK = 4_000_000;
     const RUN_BUDGET = 20_000_000;
@@ -1049,6 +1057,11 @@ export async function collect(
           files: chunks.length,
           bytesScanned: total,
         });
+        lockTableLog = parseLockTableLog(text, {
+          method: "tail",
+          files: chunks.length,
+          bytesScanned: total,
+        });
         const tailRestarts = parseRestartLog(text);
         if (tailRestarts)
           restartLog = {
@@ -1078,7 +1091,8 @@ export async function collect(
     // 3.40 h of lock events = 3.29 MB/h, an upper bound), and restarts are
     // days apart. Read every UNCOMPRESSED file newest-first in 16 MB windows,
     // filtered server-side (logGrepQuery), so only the stop/start/checkpoint
-    // lines cross the wire. 256 MB lasts ~78 h at that rate. .gz rotations
+    // lines, the statement-timeout cancellations and the lock-table hint lines
+    // (53200) cross the wire. 256 MB lasts ~78 h at that rate. .gz rotations
     // stay unreadable (pg_read_file cannot decompress). Replaces the tail
     // result when it finds anything; a failure falls back to the tail result.
     const WINDOW = 16_000_000;
@@ -1137,6 +1151,14 @@ export async function collect(
         versions: [],
         firstDay: null,
         lastDay: null,
+        coverage: cov,
+      };
+      lockTableLog = parseLockTableLog(parts.join("\n"), cov) ?? {
+        total: 0,
+        locks: 0,
+        predLocks: 0,
+        days: [],
+        users: [],
         coverage: cov,
       };
     }
@@ -1266,6 +1288,9 @@ export async function collect(
       collationDb,
       collationObjects,
       collationDefaultIndexes,
+      lockCapacity,
+      lockRelations,
+      predLocks,
       publicSchemaCreate,
       secdefTriggerFns,
       replicationSlots,
@@ -1310,6 +1335,7 @@ export async function collect(
       timeoutLog,
       corruptionLog,
       collationLog,
+      lockTableLog,
     },
     metrics: { available: metricsText != null, samples },
     trends,

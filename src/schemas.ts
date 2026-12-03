@@ -484,6 +484,12 @@ export const Analysis = z.object({
     collationDb: SqlRows.default([]),
     collationObjects: SqlRows.default([]),
     collationDefaultIndexes: SqlRows.default([]),
+    // Lock-table headroom (work-pg-analyser#54): the settings behind the nominal
+    // lock-table slots (one row), relation counts by scope and relkind, and
+    // SIReadLock counts (one row). Back-compat defaults: absent = not measured.
+    lockCapacity: SqlRows.default([]),
+    lockRelations: SqlRows.default([]),
+    predLocks: SqlRows.default([]),
     // Whether the PUBLIC role can CREATE in schema public. Back-compat default.
     publicSchemaCreate: SqlRows.default([]),
     // SECURITY DEFINER trigger functions (excluded from the RPC-exec lints).
@@ -708,6 +714,28 @@ export const Analysis = z.object({
         ),
         firstDay: z.string().nullable(),
         lastDay: z.string().nullable(),
+        coverage: z.object({
+          method: z.enum(["grep", "tail"]),
+          files: z.number().optional(),
+          bytesScanned: z.number().optional(),
+          truncated: z.boolean().optional(),
+        }),
+      })
+      .nullable()
+      .default(null),
+    // Lock-table exhaustion errors (SQLSTATE 53200, hint max_locks_per_transaction
+    // or max_pred_locks_per_transaction) counted per day from the same server-log
+    // read (locktable.ts). Counts and role names only - never the statement.
+    lockTableLog: z
+      .object({
+        total: z.number(),
+        /** Errors whose hint names max_locks_per_transaction. */
+        locks: z.number(),
+        /** Errors whose hint names max_pred_locks_per_transaction. */
+        predLocks: z.number(),
+        /** Busiest days first, date as logged (server timezone). */
+        days: z.array(z.object({ day: z.string(), count: z.number() })),
+        users: z.array(z.object({ user: z.string(), count: z.number() })),
         coverage: z.object({
           method: z.enum(["grep", "tail"]),
           files: z.number().optional(),

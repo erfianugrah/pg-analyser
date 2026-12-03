@@ -180,7 +180,11 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   delete-and-reinsert and no-op-upsert hints; the window comes from
   `pg_stat_database.stats_reset` only), **statement_timeout headroom**
   (`pg_stat_statements` max/mean against the effective timeout of the role that
-  ran each statement, from `pg_db_role_setting` precedence), and on PG16+
+  ran each statement, from `pg_db_role_setting` precedence), **lock-table
+  headroom** (the relations a single-transaction drop, restore or ownership
+  change would lock against `max_locks_per_transaction x (MaxBackends +
+  max_prepared_transactions)`, `out of shared memory` errors in the server log,
+  and serializable predicate-lock use against its own table), and on PG16+
   **`pg_stat_io`** (client backends' share of shared-buffer relation writes vs
   the background writer and checkpointer, with `maxwritten_clean`; the
   ordinary-query hit ratio and bulkread share added to the cache-hit finding)

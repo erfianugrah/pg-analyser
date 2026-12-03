@@ -103,6 +103,9 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       collationDb: [],
       collationObjects: [],
       collationDefaultIndexes: [],
+      lockCapacity: [],
+      lockRelations: [],
+      predLocks: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],
@@ -144,6 +147,7 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       timeoutLog: null,
       corruptionLog: null,
       collationLog: null,
+      lockTableLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],
@@ -277,6 +281,44 @@ describe("render", () => {
     expect(html).toContain('id="managednopk"');
     expect(html).toContain("auth.users");
     expect(html).toContain("storage.objects");
+  });
+
+  test("lock-table headroom: the finding card and its lock-capacity drill render together, and only then", () => {
+    const quiet = render(fixture());
+    expect(quiet).not.toContain('id="lockcapacity"');
+    const a = fixture();
+    a.sql.lockCapacity = [
+      {
+        server_version_num: 170011,
+        max_locks_per_transaction: "64",
+        max_locks_context: "postmaster",
+        max_connections: "20",
+        max_prepared_transactions: "0",
+        max_pred_locks_per_transaction: "64",
+        max_pred_locks_per_relation: "-2",
+        max_pred_locks_per_page: "2",
+        autovacuum_max_workers: "3",
+        autovacuum_worker_slots: null,
+        max_worker_processes: "8",
+        max_wal_senders: "10",
+        default_isolation: "read committed",
+        log_error_verbosity: "default",
+        isolation_overrides: null,
+      },
+    ];
+    a.sql.lockRelations = [
+      { scope: "app", relkind: "r", n: 600 },
+      { scope: "app", relkind: "i", n: 600 },
+      { scope: "app", relkind: "S", n: 600 },
+      { scope: "app", relkind: "t", n: 600 },
+    ];
+    const html = render(a).replace(/<wbr>/g, "");
+    expect(html).toContain(
+      "3,000 relations in application schemas would take 109% of the lock table",
+    );
+    expect(html).toContain('id="lockcapacity"');
+    expect(html).toContain("Nominal lock-table slots");
+    expect(tagBalance(html)).toBe(true);
   });
 
   test("capabilities strip: shows optional features either way (absent -> explicit, not hidden)", () => {
@@ -1083,6 +1125,9 @@ describe("renderSummary", () => {
         collationDb: [],
         collationObjects: [],
         collationDefaultIndexes: [],
+        lockCapacity: [],
+        lockRelations: [],
+        predLocks: [],
         publicSchemaCreate: [],
         secdefTriggerFns: [],
         replicationSlots: [],
@@ -1122,6 +1167,7 @@ describe("renderSummary", () => {
         timeoutLog: null,
         corruptionLog: null,
         collationLog: null,
+        lockTableLog: null,
         dbSizeBytes: null,
         bloatExact: [],
         indexAdvisor: [],

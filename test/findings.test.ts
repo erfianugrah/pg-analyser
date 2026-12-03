@@ -79,6 +79,9 @@ function base(): Analysis {
       collationDb: [],
       collationObjects: [],
       collationDefaultIndexes: [],
+      lockCapacity: [],
+      lockRelations: [],
+      predLocks: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],
@@ -118,6 +121,7 @@ function base(): Analysis {
       timeoutLog: null,
       corruptionLog: null,
       collationLog: null,
+      lockTableLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],
@@ -6026,5 +6030,94 @@ describe("lost or pending configuration (work-pg-analyser#56)", () => {
       "config_sized_params_default",
     ])
       expect(f.some((x) => x.heuristicId === id)).toBe(false);
+  });
+});
+
+describe("lock-table findings (work-pg-analyser#54)", () => {
+  const settings: SqlRow = {
+    server_version_num: 170011,
+    max_locks_per_transaction: "64",
+    max_locks_context: "postmaster",
+    max_connections: "20",
+    max_prepared_transactions: "0",
+    max_pred_locks_per_transaction: "64",
+    max_pred_locks_per_relation: "-2",
+    max_pred_locks_per_page: "2",
+    autovacuum_max_workers: "3",
+    autovacuum_worker_slots: null,
+    max_worker_processes: "8",
+    max_wal_senders: "10",
+    default_isolation: "read committed",
+    log_error_verbosity: "default",
+    isolation_overrides: null,
+  };
+  const cov = { method: "grep" as const, files: 3, bytesScanned: 64_206, truncated: false };
+
+  test("deriveFindings carries the three findings when their planes say so", () => {
+    const a = base();
+    a.sql.lockCapacity = [
+      { ...settings, max_pred_locks_per_transaction: "10", max_connections: "10" },
+    ];
+    a.sql.lockRelations = [
+      { scope: "app", relkind: "r", n: 600 },
+      { scope: "app", relkind: "i", n: 600 },
+      { scope: "app", relkind: "S", n: 600 },
+      { scope: "app", relkind: "t", n: 600 },
+    ];
+    a.sql.predLocks = [
+      { siread_rows: 200, targets: 200, relation_locks: 200, page_locks: 0, tuple_locks: 0 },
+    ];
+    a.sql.lockTableLog = {
+      total: 1,
+      locks: 1,
+      predLocks: 0,
+      days: [{ day: "2026-12-03", count: 1 }],
+      users: [],
+      coverage: cov,
+    };
+    const f = deriveFindings(a);
+    const by = (id: string) => f.find((x) => x.heuristicId === id);
+    // 3,000 relations on 64 x 33 = 2,112 slots
+    expect(by("lock_table_headroom")?.severity).toBe("med");
+    expect(by("lock_table_exhausted")?.severity).toBe("high");
+    // 200 of 330 predicate-lock target slots
+    expect(by("pred_lock_headroom")?.severity).toBe("med");
+    // every one links to the report's lock-capacity section and carries its catalogue entry
+    for (const id of ["lock_table_headroom", "lock_table_exhausted", "pred_lock_headroom"]) {
+      expect(by(id)?.anchor).toBe("#lockcapacity");
+      expect(by(id)?.remediation).toBeTruthy();
+      expect(by(id)?.howToVerify).toBeTruthy();
+    }
+  });
+
+  test("an analysis.json from before the planes parses with empty planes and no lock-table finding", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.lockCapacity;
+    delete raw.sql.lockRelations;
+    delete raw.sql.predLocks;
+    delete raw.sql.lockTableLog;
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.lockCapacity).toEqual([]);
+    expect(a.sql.lockRelations).toEqual([]);
+    expect(a.sql.predLocks).toEqual([]);
+    expect(a.sql.lockTableLog).toBeNull();
+    const f = deriveFindings(a);
+    expect(f.some((x) => /^(lock_table_|pred_lock_)/.test(x.heuristicId ?? ""))).toBe(false);
+  });
+
+  test("a quiet database (few relations, no errors, no SIReadLocks) has none of them", () => {
+    const a = base();
+    a.sql.lockCapacity = [settings];
+    a.sql.lockRelations = [
+      { scope: "app", relkind: "r", n: 40 },
+      { scope: "app", relkind: "i", n: 60 },
+    ];
+    a.sql.predLocks = [
+      { siread_rows: 0, targets: 0, relation_locks: 0, page_locks: 0, tuple_locks: 0 },
+    ];
+    a.sql.lockTableLog = { total: 0, locks: 0, predLocks: 0, days: [], users: [], coverage: cov };
+    expect(
+      deriveFindings(a).some((x) => /^(lock_table_|pred_lock_)/.test(x.heuristicId ?? "")),
+    ).toBe(false);
   });
 });

@@ -424,6 +424,24 @@ export const THRESHOLDS = {
    * database logs one, so a line is an event that happened, and the grade is
    * low whatever the count (it counts connections, not drift events). */
   collationLogMinLines: 1,
+  /** lock_table_headroom: relations in application schemas (tables, indexes,
+   * sequences, views, a TOAST table and its index per table that has one) over
+   * the NOMINAL lock-table slots, max_locks_per_transaction x (MaxBackends +
+   * max_prepared_transactions). Measured on PG 17 with max_connections 20 (2,752
+   * nominal slots, src/locktable.ts): a DROP SCHEMA ... CASCADE over 600 tables
+   * (bigserial key, text and jsonb columns: 3,000 counted relations, 109%)
+   * failed with 53200, and dropping the same tables one by one in one
+   * transaction failed at the 547th (2,735 relations, 99%) with 4,925 entries
+   * held: the lock table accepts about 1.8x nominal (10% margin plus free shared
+   * memory) but a drop takes 9 entries per such table (5 relation locks, 4
+   * object locks), so the counted relations land close to the nominal slots at
+   * the failure. 50% leaves about 2x headroom to that point, 25% about 4x; the
+   * table is shared with every concurrent transaction, so the lines sit well
+   * under it. Also the lines for pred_lock_headroom, graded on a point-in-time
+   * SIReadLock read against a fixed-size table (329 of 330 target slots fit in a
+   * PG 17 run). */
+  lockTableMedFrac: 0.5,
+  lockTableLowFrac: 0.25,
 } as const;
 
 export type Plane =
@@ -1333,6 +1351,81 @@ export const HEURISTICS: Record<string, Heuristic> = {
         tier: "mechanism",
         label: "suppress_redundant_updates_trigger()",
         url: `${PG}functions-trigger.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  lock_table_headroom: {
+    id: "lock_table_headroom",
+    plane: "Config",
+    sql: "-- the settings behind the nominal slot count (pg_settings.context 'postmaster' = restart needed):\nSELECT name, setting, context FROM pg_settings\nWHERE name IN ('max_locks_per_transaction','max_connections','max_prepared_transactions',\n  'max_worker_processes','max_wal_senders','autovacuum_max_workers','autovacuum_worker_slots');\n-- relations in the schema an operation would lock (indexes, sequences, TOAST tables come on top of the tables):\nSELECT c.relkind, count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\nWHERE n.nspname = '<schema>' GROUP BY 1;\n-- locks the current transaction holds so far (run inside the operation's transaction):\nSELECT locktype, mode, count(*) FROM pg_locks WHERE pid = pg_backend_pid() GROUP BY 1, 2;",
+    howToVerify:
+      "After the setting is raised and the server restarted, SHOW max_locks_per_transaction returns the new value and the report's nominal slot count rises by the same factor. Rehearse the operation on a copy (or re-run it): it completes, and the server log has no new 'out of shared memory' line with the max_locks_per_transaction hint.",
+    whyItMatters:
+      "Every lock a transaction takes lives in one shared-memory table sized at server start from max_locks_per_transaction, max_connections and the other process counts. A transaction may hold more than its share while the whole table has room, so the failures come from single transactions that touch many objects: DROP SCHEMA ... CASCADE or a reset script that drops every table in one transaction, pg_dump (an ACCESS SHARE lock on every dumped table), a pg_restore --single-transaction or psql -1 restore, a script that changes ownership of every table. When the table fills, that statement fails with SQLSTATE 53200 'out of shared memory' and the whole transaction rolls back, usually deep into a maintenance window (a major upgrade, a restore, a reset). The percentage is a ratio to the documented capacity, not a prediction of failure: the real use per table is higher than the relation count (object locks on types, constraints and defaults) and the server accepts somewhat more than nominal before it fails.",
+    remediation:
+      "Raise max_locks_per_transaction before such an operation: it applies only at server start. On Supabase it is a CLI-only setting that restarts the database: supabase postgres-config update --remote=<project-ref> --experimental --config max_locks_per_transaction=<n> (Owner or Administrator role). Pick n so that n x (MaxBackends + max_prepared_transactions) is about twice the counted relations (the evidence gives the figure). Or split the work into smaller transactions: pg_restore --transaction-size (PostgreSQL 17+ client) instead of --single-transaction, drop or re-own tables in batches of a few hundred, dump one schema at a time (pg_dump -n; separate dumps are not consistent with each other).",
+    docUrl: "https://supabase.com/docs/guides/database/custom-postgres-config",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: max_locks_per_transaction",
+        url: `${PG}runtime-config-locks.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "pg_restore --single-transaction and --transaction-size",
+        url: `${PG}app-pgrestore.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "pg_dump: shared locks on the objects it dumps",
+        url: `${PG}app-pgdump.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  lock_table_exhausted: {
+    id: "lock_table_exhausted",
+    plane: "Config",
+    sql: "-- count the errors per day from the server log (csvlog, jsonlog or stderr), or in the Supabase Logs Explorer:\nselect timestamp, event_message from logs\nwhere source = 'postgres_logs' and event_message ilike '%out of shared memory%'\norder by timestamp desc limit 100;",
+    howToVerify:
+      "Raise the named setting (restart), re-run the failing operation, and re-scan the log after the next window: no new SQLSTATE 53200 'out of shared memory' line with the max_locks_per_transaction or max_pred_locks_per_transaction hint.",
+    whyItMatters:
+      "Postgres logged SQLSTATE 53200 'out of shared memory' with the hint to increase max_locks_per_transaction (the regular lock table: one transaction locked more objects than the table had room for, typically a DROP SCHEMA ... CASCADE, a pg_dump, a single-transaction restore or a script touching many tables) or max_pred_locks_per_transaction (the serializable predicate-lock table). The statement and its whole transaction were rolled back. The log carries the time, the role and the pool that ran out; it does not say which statement or how many objects it needed, so the cause of THIS error is the pool, not a particular operation.",
+    remediation:
+      "Regular lock table: raise max_locks_per_transaction (server start; on Supabase CLI-only with a restart: supabase postgres-config update --remote=<project-ref> --experimental --config max_locks_per_transaction=<n>) or split the operation into smaller transactions. Predicate-lock table: raise max_pred_locks_per_transaction (server start; not in the Supabase CLI parameter list on the custom-config page, so ask support) and shorten or narrow serializable transactions (fewer tables and rows touched per transaction, no long idle serializable sessions), or run the read-mostly ones at a lower isolation level.",
+    docUrl: "https://supabase.com/docs/guides/database/custom-postgres-config",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: max_locks_per_transaction, max_pred_locks_per_transaction",
+        url: `${PG}runtime-config-locks.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  pred_lock_headroom: {
+    id: "pred_lock_headroom",
+    plane: "Config",
+    sql: "-- predicate locks held right now (SIReadLock), by granularity:\nSELECT locktype, count(*) FROM pg_locks WHERE mode = 'SIReadLock' GROUP BY 1;\n-- isolation defaults at server, database and role level:\nSHOW default_transaction_isolation;\nSELECT setdatabase, setrole, setconfig FROM pg_db_role_setting WHERE setconfig::text LIKE '%default_transaction_isolation%';",
+    howToVerify:
+      "Re-read pg_locks WHERE mode = 'SIReadLock' under the normal serializable workload: rows and distinct targets stay well under the nominal slots, serialization failures (SQLSTATE 40001) do not rise, and no 'out of shared memory' line names max_pred_locks_per_transaction.",
+    whyItMatters:
+      "Serializable transactions record what they read as predicate locks (SIReadLock) in a separate fixed-size shared-memory table, sized at server start from max_pred_locks_per_transaction x (MaxBackends + max_prepared_transactions). Locks are kept past commit while overlapping read-write transactions run. As the table fills the server promotes tuple and page locks to whole-relation locks, which raises the rate of serialization failures; when it is full a transaction fails with 53200 'out of shared memory' and the max_pred_locks_per_transaction hint. This is a point-in-time read, so it shows the load at collection, not the peak.",
+    remediation:
+      "Keep serializable transactions short and narrow (touch fewer tables and rows, avoid long-lived serializable sessions, use READ ONLY transactions where possible), or raise max_pred_locks_per_transaction (server start; not in the Supabase CLI parameter list on the custom-config page, so ask support). max_pred_locks_per_relation and max_pred_locks_per_page (reload) control when locks are promoted.",
+    docUrl: "https://www.postgresql.org/docs/current/runtime-config-locks.html",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: serializable isolation and predicate locks",
+        url: `${PG}transaction-iso.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "pg_locks: SIReadLock",
+        url: `${PG}view-pg-locks.html`,
       },
     ],
     reviewed: R,

@@ -15,6 +15,7 @@ import {
   classifyLockWave,
   type LockWaveEvent,
 } from "./locklog.ts";
+import { lockTableFindings } from "./locktable.ts";
 import {
   autovacuumDisabledFinding,
   notifyQueueFinding,
@@ -1551,6 +1552,9 @@ export function deriveFindings(a: Analysis): Finding[] {
   for (const f of [autovacuumDisabledFinding(a), sessionTimeoutFinding(a), notifyQueueFinding(a)]) {
     if (f) out.push(f);
   }
+  // Lock-table and predicate-lock headroom, and the 53200 error in the log
+  // (work-pg-analyser#54); each skips when its plane is absent.
+  out.push(...lockTableFindings(a));
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.

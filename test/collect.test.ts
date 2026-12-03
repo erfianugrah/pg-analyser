@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { collect } from "../src/collect.ts";
+import { deriveFindings } from "../src/findings.ts";
 import { makeLogger } from "../src/log.ts";
 import { QUERIES } from "../src/sql.ts";
 import advisorsPerf from "./fixtures/api/advisors-performance.json";
@@ -1366,5 +1367,112 @@ describe("collation version drift planes (work-pg-analyser#52)", () => {
     });
     expect(a.sql.collationLog?.coverage.method).toBe("grep");
     expect(a.sql.collationLog?.databaseWarnings).toBe(0);
+  });
+});
+
+describe("lock-table planes and the 53200 log scan (work-pg-analyser#54)", () => {
+  const t = () => fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+  const capRow = {
+    server_version_num: 170011,
+    max_locks_per_transaction: "64",
+    max_locks_context: "postmaster",
+    max_connections: "20",
+    max_prepared_transactions: "0",
+    max_pred_locks_per_transaction: "64",
+    max_pred_locks_per_relation: "-2",
+    max_pred_locks_per_page: "2",
+    autovacuum_max_workers: "3",
+    autovacuum_worker_slots: null,
+    max_worker_processes: "8",
+    max_wal_senders: "10",
+    default_isolation: "read committed",
+    log_error_verbosity: "default",
+    isolation_overrides: null,
+  };
+  // Real stderr lines of a postgres:17 server whose single-transaction DROP SCHEMA ran out of lock-table slots.
+  const logChunk = [
+    '2026-12-03 05:48:02.538 UTC [103] HINT:  You might need to increase "max_locks_per_transaction".',
+    '2026-12-03 05:48:09.598 UTC [110] HINT:  You might need to increase "max_locks_per_transaction".',
+    '2026-12-03 05:50:57.901 UTC [178] HINT:  You might need to increase "max_pred_locks_per_transaction".',
+  ].join("\n");
+  const logRows = [
+    {
+      node_addr: "10.0.0.7",
+      name: "postgresql.log",
+      size: 5000,
+      modification: "2026-12-03T06:00:00Z",
+    },
+  ];
+
+  test("both SQL tiers run the three planes and the analysis carries their rows", async () => {
+    for (const source of ["read-only", "superuser"] as const) {
+      const seen: string[] = [];
+      const runner = {
+        source,
+        run: async (q: string) => {
+          seen.push(q);
+          if (q === QUERIES.lockCapacity) return [capRow];
+          if (q === QUERIES.lockRelations) return [{ scope: "app", relkind: "r", n: "12" }];
+          if (q === QUERIES.predLocks)
+            return [
+              {
+                siread_rows: "0",
+                targets: "0",
+                relation_locks: "0",
+                page_locks: "0",
+                tuple_locks: "0",
+              },
+            ];
+          return [];
+        },
+      };
+      const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+      expect(seen).toContain(QUERIES.lockCapacity);
+      expect(seen).toContain(QUERIES.lockRelations);
+      expect(seen).toContain(QUERIES.predLocks);
+      expect(a.sql.lockCapacity[0]?.max_locks_per_transaction).toBe("64");
+      expect(a.sql.lockRelations).toHaveLength(1);
+      expect(a.sql.predLocks).toHaveLength(1);
+    }
+  });
+
+  test("the server-side log filter's lines are counted per hint, with the scan coverage", async () => {
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (q === QUERIES.lockCapacity) return [capRow];
+        if (/pg_ls_logdir\(\)/.test(q)) return logRows;
+        if (q.includes("regexp_split_to_table")) return [{ chunk: logChunk }];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.sql.lockTableLog?.total).toBe(3);
+    expect(a.sql.lockTableLog?.locks).toBe(2);
+    expect(a.sql.lockTableLog?.predLocks).toBe(1);
+    expect(a.sql.lockTableLog?.coverage.method).toBe("grep");
+    const f = deriveFindings(a).find((x) => x.heuristicId === "lock_table_exhausted");
+    expect(f?.severity).toBe("high");
+  });
+
+  test("a scan that read the log and found none records a zero, not an absent plane", async () => {
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (/pg_ls_logdir\(\)/.test(q)) return logRows;
+        if (q.includes("regexp_split_to_table")) return [{ chunk: null }];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.sql.lockTableLog?.total).toBe(0);
+    expect(a.sql.lockTableLog?.coverage.files).toBe(1);
+    expect(deriveFindings(a).some((x) => x.heuristicId === "lock_table_exhausted")).toBe(false);
+  });
+
+  test("the read-only tier never reads the log: no lockTableLog", async () => {
+    const runner = { source: "read-only" as const, run: async () => [] };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.sql.lockTableLog).toBeNull();
   });
 });
