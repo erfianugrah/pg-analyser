@@ -136,7 +136,7 @@ describe("perf query set is read-only", () => {
   test("cronJobs collects (truncated) command text for DDL-collision matching", () => {
     expect(QUERIES.cronJobs).toContain("left(j.command, 200) as command");
     expect(QUERIES.cronJobs).toContain(
-      "group by j.jobid, j.jobname, j.schedule, j.active, j.command",
+      "group by j.jobid, j.jobname, j.username, j.schedule, j.active, j.command",
     );
   });
 
@@ -283,10 +283,61 @@ test("fkUnindexed slices the ZERO-based indkey array ([0:N-1], wiki form)", () =
 });
 
 describe("top statement views carry the executing service", () => {
-  test("topStatements, topByCalls and queryIoStats tag supabase_auth_admin rows as Auth", () => {
-    for (const k of ["topStatements", "topByCalls", "queryIoStats"] as const) {
+  test("topStatements, topByCalls, queryIoStats and topByWal tag supabase_auth_admin rows as Auth", () => {
+    for (const k of ["topStatements", "topByCalls", "queryIoStats", "topByWal"] as const) {
       expect(QUERIES[k]).toMatch(/supabase_auth_admin/);
       expect(QUERIES[k]).toMatch(/as service/);
     }
+  });
+
+  test("the platform roles map to Auth, Storage, Realtime and Data API; any other role is its own name", () => {
+    for (const k of ["topStatements", "topByCalls", "queryIoStats", "topByWal"] as const) {
+      const q = QUERIES[k];
+      expect(q).toContain("when 'supabase_auth_admin' then 'Auth'");
+      expect(q).toContain("when 'supabase_storage_admin' then 'Storage'");
+      expect(q).toContain("when 'supabase_realtime_admin' then 'Realtime'");
+      for (const r of ["authenticator", "anon", "authenticated", "service_role"]) {
+        expect(q).toContain(`when '${r}' then 'Data API'`);
+      }
+      expect(q).toContain("else r.rolname end from pg_roles r where r.oid = userid");
+    }
+  });
+
+  test("supabase_admin is not labelled Realtime (it is shared with platform automation)", () => {
+    expect(QUERIES.topStatements).not.toContain("when 'supabase_admin'");
+  });
+});
+
+describe("role signal planes", () => {
+  test("privilegedRoles lists only login roles with a bypass attribute, minus the managed list", () => {
+    const q = QUERIES.privilegedRoles;
+    expect(q).toContain("r.rolcanlogin");
+    expect(q).toContain("r.rolsuper or r.rolbypassrls or r.rolreplication");
+    expect(q).toContain("'supabase_realtime_admin'");
+    expect(q).toContain("like 'pg\\_%'");
+    expect(q).toContain("like 'support\\_ro\\_%'");
+    // the role's own timeout, all-databases row or this database's, the latter first
+    expect(q).toContain("pg_db_role_setting");
+    expect(q).toContain(
+      "s.setdatabase in (0, (select oid from pg_database where datname = current_database()))",
+    );
+    expect(q).toContain("order by s.setdatabase desc");
+    expect(q).toContain("statement\\_timeout=%");
+  });
+
+  test("extensionAnonTables joins pg_roles by name (no error without anon) and keys on deptype e", () => {
+    const q = QUERIES.extensionAnonTables;
+    expect(q).toContain("join pg_roles r on r.rolname = 'anon'");
+    expect(q).toContain("d.deptype = 'e'");
+    expect(q).toContain("not c.relrowsecurity");
+    expect(q).toContain("'INSERT, UPDATE, DELETE, TRUNCATE'");
+    expect(q).toContain("aclexplode(c.relacl)");
+    expect(q).toContain("a.grantee in (0, r.oid)");
+  });
+
+  test("cronJobs carries jobid and username", () => {
+    expect(QUERIES.cronJobs).toContain("j.jobid,");
+    expect(QUERIES.cronJobs).toContain("j.username,");
+    expect(QUERIES.cronJobs).toContain("group by j.jobid, j.jobname, j.username,");
   });
 });

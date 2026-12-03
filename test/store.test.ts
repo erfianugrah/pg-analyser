@@ -82,6 +82,8 @@ function makeAnalysis(opts: {
       connections: [],
       roleStats: [],
       roleConfig: [],
+      privilegedRoles: [],
+      extensionAnonTables: [],
       longRunning: [],
       locks: [],
       blocking: [],

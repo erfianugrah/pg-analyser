@@ -477,6 +477,18 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_namespace aclexplode SQL; no metric family",
   },
+  privileged_custom_role: {
+    clause: "no-metric",
+    why: "pg_roles attributes + pg_db_role_setting SQL; role privileges are not a metric family",
+  },
+  cron_job_unusual_owner: {
+    clause: "no-metric",
+    why: "cron.job username SQL; no metric family",
+  },
+  extension_table_anon_writable: {
+    clause: "no-metric",
+    why: "pg_depend + has_table_privilege SQL; no metric family",
+  },
   data_api_exposed_surface: {
     clause: "no-metric",
     why: "has_table_privilege SQL + PostgREST config; no metric family",

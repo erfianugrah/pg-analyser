@@ -1065,6 +1065,82 @@ export const HEURISTICS: Record<string, Heuristic> = {
     docUrl: "https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATTERNS",
     reviewed: R,
   },
+  privileged_custom_role: {
+    id: "privileged_custom_role",
+    plane: "Config",
+    sql: "-- the roles, with what each can do and the limits it lacks:\nSELECT rolname, rolsuper, rolbypassrls, rolreplication, rolconnlimit FROM pg_roles WHERE rolcanlogin AND (rolsuper OR rolbypassrls OR rolreplication);\n-- drop the attribute the role does not need:\nALTER ROLE <role> NOBYPASSRLS;  -- or NOREPLICATION; NOSUPERUSER needs a superuser\n-- bound what one of its sessions can do (a superuser's connection limit is never enforced):\nALTER ROLE <role> SET statement_timeout = '30s';\nALTER ROLE <role> CONNECTION LIMIT 10;",
+    howToVerify:
+      "Re-run the report, or run the first query again: the role no longer lists once the attribute is gone. SELECT setconfig FROM pg_db_role_setting WHERE setrole = '<role>'::regrole shows its statement_timeout, and rolconnlimit in pg_roles its connection limit (-1 is no limit).",
+    whyItMatters:
+      "SUPERUSER bypasses every permission check, BYPASSRLS ignores every row-level security policy, and REPLICATION lets the role start streaming replication. A session as such a role reads and writes tables that RLS was written to protect, so the credential is worth far more to an attacker than an ordinary app role, and a bug or a runaway query in it is not bounded by a policy, a statement_timeout or a connection limit unless one was set on the role. The finding lists the attribute and the limits the role lacks; it cannot tell whether the role needs the attribute (a migration or ETL role often does).",
+    remediation:
+      "Drop the attribute the role does not need (NOBYPASSRLS, NOREPLICATION; a superuser needs another superuser to lose the attribute) and give the access it was granted for through RLS policies and grants instead. For a role that keeps the attribute, set a role-level statement_timeout and a connection limit (a superuser's connection limit is never enforced, so a superuser is bounded only by statement_timeout) and keep its credential out of client code.",
+    docUrl: "https://supabase.com/docs/guides/database/postgres/roles",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: role attributes (SUPERUSER, BYPASSRLS, REPLICATION)",
+        url: `${PG}role-attributes.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: CREATE ROLE, CONNECTION LIMIT",
+        url: `${PG}sql-createrole.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  cron_job_unusual_owner: {
+    id: "cron_job_unusual_owner",
+    plane: "Config",
+    sql: "-- who each job runs as:\nSELECT jobid, jobname, username, active FROM cron.job ORDER BY jobid;\n-- cron.alter_job(..., username => ...) needs a superuser; otherwise schedule the job as the intended role and unschedule the old one as its owner:\nSELECT cron.unschedule(<jobid>);",
+    howToVerify:
+      "SELECT jobid, jobname, username FROM cron.job: the job lists the role you intended. cron.job is row-level secured, so run it as postgres (or another role with BYPASSRLS) to see every owner.",
+    whyItMatters:
+      "pg_cron executes a job in the database with the permissions of the role in cron.job.username (pg_cron README). A job owned by an application or reporting role runs with that role's grants, and one owned by a role that was later widened or whose credential leaked keeps running with them. The finding lists jobid, jobname and owner; whether the owner is intended is not in the data, so it grades low.",
+    remediation:
+      "Confirm each listed job should run as that role. If not, reschedule it as the intended role (cron.alter_job with a new username needs a superuser) and unschedule the old job. Keep job owners to the roles that need the privileges, and give a job's role only what its command touches.",
+    docUrl: "https://supabase.com/docs/guides/database/extensions/pg_cron",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "pg_cron: jobs run with the permissions of the current user",
+        url: "https://github.com/citusdata/pg_cron",
+      },
+    ],
+    reviewed: R,
+  },
+  extension_table_anon_writable: {
+    id: "extension_table_anon_writable",
+    plane: "Config",
+    sql: "-- who granted anon its write privileges (a REVOKE only removes grants made by the role that runs it):\nSELECT pg_get_userbyid(a.grantor) AS grantor, CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee, a.privilege_type\nFROM pg_class c, aclexplode(c.relacl) a\nWHERE c.oid = '<schema>.<table>'::regclass AND a.grantee IN (0, 'anon'::regrole::oid);\n-- run as the grantor (or, for a superuser, any role: it acts as the owner):\nREVOKE ALL ON TABLE <schema>.<table> FROM anon, authenticated, PUBLIC;",
+    howToVerify:
+      "SELECT has_table_privilege('anon', '<schema>.<table>', 'INSERT, UPDATE, DELETE, TRUNCATE') returns false. A REVOKE that changed nothing prints 'no privileges could be revoked' (check the grantor with the first query) and leaves the result true. Re-run the report: the table no longer lists.",
+    whyItMatters:
+      "PostgREST serves every table in an exposed schema at /rest/v1/<name>; with RLS off, the table's grants alone decide what the publishable key can do, so INSERT, UPDATE or DELETE for anon means anyone holding that key can change the table. An extension's tables are created with the creating role's default privileges and are owned by that role, so they land in the exposed schema with grants nobody on the project chose, and enabling RLS needs the table's owner (ALTER TABLE: 'must be owner'). The advisor's rls_disabled_in_public lint reports such a table as RLS-off; this finding adds the write privileges, the extension and the grantor.",
+    remediation:
+      "Revoke anon, authenticated and PUBLIC on the table as the role that granted them (the evidence names the grantor; on a managed platform it can be a platform role, and a REVOKE run as postgres then changes nothing). If you cannot act as the grantor, keep the extension's tables out of the Data API: create extensions in a schema PostgREST does not expose, as the Supabase extensions guide recommends for restricting access. ALTER EXTENSION ... SET SCHEMA works only for relocatable extensions (PostGIS is not); otherwise it means DROP EXTENSION and CREATE EXTENSION ... SCHEMA, which removes the extension's objects (CASCADE also removes dependents), so check dependents first.",
+    docUrl: "https://supabase.com/docs/guides/api/securing-your-api",
+    refs: [
+      {
+        tier: "fix",
+        label: "Supabase: extensions and the schema they are installed in",
+        url: "https://supabase.com/docs/guides/database/extensions",
+      },
+      {
+        tier: "mechanism",
+        label:
+          "PostgreSQL: REVOKE (a user can only revoke privileges granted directly by that user)",
+        url: `${PG}sql-revoke.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: pg_depend (DEPENDENCY_EXTENSION, 'e')",
+        url: `${PG}catalog-pg-depend.html`,
+      },
+    ],
+    reviewed: R,
+  },
   data_api_exposed_surface: {
     id: "data_api_exposed_surface",
     plane: "Config",

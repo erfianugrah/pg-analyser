@@ -1,4 +1,5 @@
 import { NON_APP_SCHEMAS_SQL } from "./appschema.ts";
+import { managedRoleSql } from "./managedroles.ts";
 
 /**
  * The perf diagnostic query set. Sourced from the Supabase Postgres
@@ -125,11 +126,31 @@ const APP_QUERY = `(query not ilike all (array[${PLATFORM_NOISE}]) or query ilik
 // pg_catalog.count(...) is unquoted and has no pgrst_call alias, so it never matches.
 export const RPC_FN_SQL = `case when query ilike '%pgrst_source%' then substring(query from '("[^"]+"\\."[^"]+")\\(.*\\)\\s+pgrst_call') end`;
 
-// Which Supabase service ran the statement, from the pg_stat_statements userid.
+// Which service or role ran the statement, from the pg_stat_statements userid.
 // Auth (GoTrue) connects as supabase_auth_admin and Storage as
 // supabase_storage_admin; their statements carry no schema prefix, so the text
-// alone reads like app queries. NULL = the app (postgres, authenticator, ...).
-const SERVICE_SQL = `case (select rolname from pg_roles where oid = userid) when 'supabase_auth_admin' then 'Auth' when 'supabase_storage_admin' then 'Storage' end`;
+// alone reads like app queries. PostgREST connects as `authenticator` and
+// switches into the JWT's role (anon / authenticated / service_role) per
+// request (Supabase roles guide), so those four are the Data API.
+// supabase_realtime_admin is the nologin owner of the realtime.* functions
+// (supabase/realtime schema SQL). Realtime's own connection is supabase_admin
+// (Supabase timeouts guide: "Used by Realtime and for project configuration"),
+// shared with upgrades and automations, so it is NOT labelled Realtime: a label
+// would claim a cause the userid cannot tell apart. Every other role is shown
+// by its own name, which is how app roles and monitoring roles (a datadog or
+// exporter role, say) appear; NULL only when the role no longer exists.
+const SERVICE_BY_ROLE: Record<string, string> = {
+  supabase_auth_admin: "Auth",
+  supabase_storage_admin: "Storage",
+  supabase_realtime_admin: "Realtime",
+  authenticator: "Data API",
+  anon: "Data API",
+  authenticated: "Data API",
+  service_role: "Data API",
+};
+const SERVICE_SQL = `(select case r.rolname ${Object.entries(SERVICE_BY_ROLE)
+  .map(([role, service]) => `when '${role}' then '${service}'`)
+  .join(" ")} else r.rolname end from pg_roles r where r.oid = userid)`;
 
 // Statement types that are not ongoing application workload: transaction
 // control, DDL, migrations, session/admin commands. A POSIX regex anchored at
@@ -265,6 +286,77 @@ export const QUERIES = {
     select rolname as role, rolconfig
     from pg_roles
     where rolconfig is not null`,
+
+  // Custom (not platform-managed) LOGIN roles that bypass permission checks:
+  // SUPERUSER, BYPASSRLS or REPLICATION (work-pg-analyser#58 H2). The managed
+  // list is src/managedroles.ts. statement_timeout is the role's own setting
+  // from pg_db_role_setting, all databases (setdatabase 0) or this one, the
+  // latter winning (ALTER ROLE page); pg_roles.rolconfig carries only the
+  // all-databases rows. Absence says nothing about a database-level or
+  // postgresql.conf value. is_current marks the role this run connected as.
+  privilegedRoles: /* sql */ `
+    select
+      r.rolname as role,
+      r.rolsuper as superuser,
+      r.rolbypassrls as bypassrls,
+      r.rolreplication as replication,
+      r.rolconnlimit as conn_limit,
+      (
+        select split_part(c, '=', 2)
+        from pg_db_role_setting s
+        cross join lateral unnest(s.setconfig) c
+        where s.setrole = r.oid
+          and s.setdatabase in (0, (select oid from pg_database where datname = current_database()))
+          and c like 'statement\\_timeout=%'
+        order by s.setdatabase desc
+        limit 1
+      ) as statement_timeout,
+      r.rolname = current_user as is_current
+    from pg_roles r
+    where r.rolcanlogin
+      and (r.rolsuper or r.rolbypassrls or r.rolreplication)
+      and not ${managedRoleSql("r.rolname")}
+    order by r.rolsuper desc, r.rolname
+    limit 50`,
+
+  // Extension-member tables (pg_depend deptype 'e', the member-of-extension
+  // dependency) that anon can write with RLS off. All schemas: the exposed set
+  // is known only in JS (Management API db_schema, else the default), so
+  // rolesignals.ts filters. The role comes from pg_roles by name, so a
+  // database without anon returns no rows instead of raising (has_table_privilege
+  // errors on a missing role; same shape as dataApiGrants). grantors are the
+  // ACL grantors of anon's or PUBLIC's write privileges (aclexplode grantee 0 =
+  // PUBLIC): REVOKE removes only grants made by the role that runs it.
+  extensionAnonTables: /* sql */ `
+    select
+      n.nspname as schema,
+      c.relname as name,
+      e.extname as extension,
+      pg_get_userbyid(c.relowner) as owner,
+      array_to_string(array_remove(array[
+        case when has_table_privilege(r.oid, c.oid, 'INSERT') then 'INSERT' end,
+        case when has_table_privilege(r.oid, c.oid, 'UPDATE') then 'UPDATE' end,
+        case when has_table_privilege(r.oid, c.oid, 'DELETE') then 'DELETE' end,
+        case when has_table_privilege(r.oid, c.oid, 'TRUNCATE') then 'TRUNCATE' end
+      ], null), ',') as anon_privs,
+      (
+        select array_to_string(array_agg(distinct pg_get_userbyid(a.grantor)), ',')
+        from aclexplode(c.relacl) a
+        where a.grantee in (0, r.oid)
+          and a.privilege_type in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+      ) as grantors
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    join pg_depend d
+      on d.classid = 'pg_class'::regclass and d.objid = c.oid and d.objsubid = 0 and d.deptype = 'e'
+    join pg_extension e on d.refclassid = 'pg_extension'::regclass and e.oid = d.refobjid
+    join pg_roles r on r.rolname = 'anon'
+    where c.relkind in ('r', 'p')
+      and not c.relrowsecurity
+      and has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+      and n.nspname not in ('pg_catalog', 'information_schema')
+    order by 1, 2
+    limit 100`,
 
   // waitEventSample: one point-in-time histogram of what active backends are
   // waiting on. Sampled a few times ~500ms apart during collection (ASH-lite):
@@ -1089,7 +1181,9 @@ export const QUERIES = {
   // by the cron schema existing (safe() -> [] when pg_cron isn't installed).
   cronJobs: /* sql */ `
     select
+      j.jobid,
       j.jobname,
+      j.username,
       j.schedule,
       j.active,
       -- Command text (truncated for privacy): lets the DDL-collision annotation
@@ -1107,7 +1201,7 @@ export const QUERIES = {
     from cron.job j
     left join cron.job_run_details r
       on r.jobid = j.jobid and r.start_time > now() - interval '7 days'
-    group by j.jobid, j.jobname, j.schedule, j.active, j.command
+    group by j.jobid, j.jobname, j.username, j.schedule, j.active, j.command
     order by failed_runs desc, j.jobname`,
 
   // Storage bucket inventory. The Supabase Storage API reads this same table;

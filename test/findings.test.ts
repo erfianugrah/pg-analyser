@@ -86,6 +86,8 @@ function base(): Analysis {
       connections: [],
       roleStats: [],
       roleConfig: [],
+      privilegedRoles: [],
+      extensionAnonTables: [],
       longRunning: [],
       locks: [],
       blocking: [],

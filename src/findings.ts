@@ -14,6 +14,7 @@ import {
 } from "./locklog.ts";
 import { minorsBehind } from "./pgversions.ts";
 import { referencesOwnTable } from "./rls.ts";
+import { roleSignalFindings } from "./rolesignals.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
 import {
   fmtWindow,
@@ -1797,6 +1798,7 @@ export function deriveFindings(a: Analysis): Finding[] {
     });
   }
   out.push(...dataApiFindings(a));
+  out.push(...roleSignalFindings(a));
   // Top WAL-generating statement (write-amplification hotspot).
   const walTop = a.sql.topByWal[0];
   if (walTop && num(walTop.pct_wal) >= THRESHOLDS.walHeavyPct) {

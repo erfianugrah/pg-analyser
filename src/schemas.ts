@@ -497,6 +497,11 @@ export const Analysis = z.object({
     // session lock_timeout / statement_timeout. Feeds lock_forensics. Internal
     // composed field; back-compat default.
     roleConfig: SqlRows.default([]),
+    // Custom LOGIN roles with SUPERUSER / BYPASSRLS / REPLICATION, and extension-
+    // member tables anon can write with RLS off (work-pg-analyser#58 H2).
+    // Back-compat defaults: an older analysis.json lacks both, so the findings skip.
+    privilegedRoles: SqlRows.default([]),
+    extensionAnonTables: SqlRows.default([]),
     longRunning: SqlRows,
     locks: SqlRows,
     blocking: SqlRows,
