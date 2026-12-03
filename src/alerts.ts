@@ -437,6 +437,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     why: "pg_stat_user_tables and relfrozenxid age; no metric family",
   },
   autovacuum_overdue: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
+  autovacuum_disabled_table: {
+    clause: "no-metric",
+    why: "pg_class reloptions SQL; no metric family",
+  },
   low_hot_update_ratio: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   table_write_churn: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   multixact_wraparound: {
@@ -571,6 +575,11 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     why: "server-log parse; no metric family",
   },
   long_running: { clause: "no-metric", why: "pg_stat_activity SQL; no metric family" },
+  session_timeout_broad: { clause: "no-metric", why: "pg_db_role_setting SQL; no metric family" },
+  notify_queue_filling: {
+    clause: "no-metric",
+    why: "pg_notification_queue_usage() SQL; no metric family",
+  },
   // --- Cron plane ---
   cron_job_failing: { clause: "no-metric", why: "cron.job_run_details SQL; no metric family" },
   cron_job_overrun: { clause: "no-metric", why: "cron.job_run_details SQL; no metric family" },

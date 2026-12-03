@@ -726,6 +726,14 @@ export async function collect(
     ? await safe("sql:cronJobs", () => runner.run(QUERIES.cronJobs), [])
     : [];
 
+  // Maintenance signals (work-pg-analyser#58 H1): three small read-only planes
+  // (maintsql.ts), both tiers.
+  const [autovacuumDisabled, sessionTimeouts, notifyQueue] = await Promise.all([
+    sql("autovacuumDisabled"),
+    sql("sessionTimeouts"),
+    sql("notifyQueue"),
+  ]);
+
   // amcheck integrity checks - opt-in, superuser SQL only, and only when the
   // extension is ALREADY installed (pg-analyser never CREATEs it - a write). Index
   // check calls bt_index_check per index (it RAISES on corruption, so a thrown
@@ -1245,6 +1253,9 @@ export async function collect(
       authAudit,
       authMfa,
       cronJobs,
+      autovacuumDisabled,
+      sessionTimeouts,
+      notifyQueue,
       waitSamples,
       lockWave,
       freezeLog,

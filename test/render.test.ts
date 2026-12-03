@@ -1445,6 +1445,28 @@ function kitchenSink(): Analysis {
       writes_per_row: 90.3,
     },
   ];
+  s.autovacuumDisabled = [
+    {
+      schema: "app",
+      table: "app.t1",
+      total_bytes: 240 * 1024 * 1024,
+      main_off: true,
+      toast_off: false,
+      dead_rows: 30000,
+      autovacuum_at: 12050,
+    },
+  ];
+  s.sessionTimeouts = [
+    {
+      scope: "database",
+      name: "transaction_timeout",
+      role: null,
+      role_can_login: null,
+      value: "5s",
+      value_ms: 5000,
+    },
+  ];
+  s.notifyQueue = [{ queue_usage: 0.62, max_pages: "1048576", block_size: "8192" }];
   s.timeoutRisk = [
     {
       queryid: "9",
@@ -1573,6 +1595,7 @@ const KITCHEN_SINK_IDS = [
   "adv-sec",
   "apivol",
   "auth",
+  "avdisabled",
   "bloat",
   "bloatexact",
   "blocking",
@@ -1604,6 +1627,7 @@ const KITCHEN_SINK_IDS = [
   "multixact",
   "nevervacuumed",
   "notes",
+  "notifyq",
   "outliers",
   "pooler",
   "queryio",
@@ -1614,6 +1638,7 @@ const KITCHEN_SINK_IDS = [
   "seccfg",
   "seqscan",
   "sequences",
+  "sesstimeouts",
   "slots",
   "storage",
   "summary",
@@ -1630,4 +1655,4 @@ const KITCHEN_SINK_IDS = [
   "walbystatement",
   "xmin",
 ];
-const KITCHEN_SINK_COUNTS = { tr: 141, findings: 34, svg: 8, moreRows: 1 };
+const KITCHEN_SINK_COUNTS = { tr: 147, findings: 37, svg: 8, moreRows: 1 };

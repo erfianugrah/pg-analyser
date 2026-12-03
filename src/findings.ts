@@ -14,6 +14,12 @@ import {
   classifyLockWave,
   type LockWaveEvent,
 } from "./locklog.ts";
+import {
+  autovacuumDisabledFinding,
+  notifyQueueFinding,
+  overdueAutovacuumOff,
+  sessionTimeoutFinding,
+} from "./maintsignals.ts";
 import { minorsBehind } from "./pgversions.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
@@ -1534,6 +1540,11 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Database directory bytes no relation accounts for (work-pg-analyser#57).
   const sizeGap = sizeGapFinding(a);
   if (sizeGap) out.push(sizeGap);
+  // Maintenance signals (work-pg-analyser#58 H1): autovacuum switched off per
+  // table, broad session timeouts, a filling NOTIFY queue. See maintsignals.ts.
+  for (const f of [autovacuumDisabledFinding(a), sessionTimeoutFinding(a), notifyQueueFinding(a)]) {
+    if (f) out.push(f);
+  }
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.
@@ -2145,20 +2156,26 @@ export function deriveFindings(a: Analysis): Finding[] {
   // not falling behind. The drill-down still lists every overdue row.
   const schemaOf = (r: SqlRow): unknown =>
     r.schema ?? (String(r.table ?? "").includes(".") ? String(r.table).split(".")[0] : undefined);
-  const overdue = a.sql.deadTuples.filter(
+  const overdueRows = a.sql.deadTuples.filter(
     (r) =>
       r.overdue === "yes" &&
       isAppSchema(schemaOf(r)) &&
       num(r.dead_rows) >= THRESHOLDS.autovacuumOverdueMinDeadRows,
-  ).length;
+  );
+  const overdue = overdueRows.length;
   if (overdue > 0) {
+    // Tables with autovacuum switched off are past the trigger by setting, not
+    // because vacuum is behind (maintsignals.ts): name them, and say so in the
+    // title when every counted table is one.
+    const avOff = overdueAutovacuumOff(a, overdueRows);
+    const evidence = [winCaveat, avOff.note].filter(Boolean).join(" ");
     out.push({
       // A short stats window caps a counter finding at low.
       severity: winCaveat ? "low" : "med",
       category: "Capacity",
-      title: `${countCapped(a.sql.deadTuples.length, overdue)} ${overdue === 1 ? "table" : "tables"} past the autovacuum dead-tuple threshold (vacuum not keeping up)`,
+      title: `${countCapped(a.sql.deadTuples.length, overdue)} ${overdue === 1 ? "table" : "tables"} past the autovacuum dead-tuple threshold (${avOff.allOff ? "autovacuum is switched off on all of them" : "vacuum not keeping up"})`,
       anchor: "#deadtuples",
-      ...(winCaveat ? { evidence: winCaveat } : {}),
+      ...(evidence ? { evidence } : {}),
       ...meta("autovacuum_overdue"),
     });
   }

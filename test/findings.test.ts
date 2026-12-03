@@ -3932,6 +3932,73 @@ describe("report-review fixes (2026-09-03): rules that overreached their evidenc
     expect(long?.severity).toBe("med");
   });
 
+  test("autovacuum_overdue: a table with autovacuum switched off is named as the cause (work-pg-analyser#58)", () => {
+    const a = base();
+    const off = {
+      schema: "public",
+      table: "public.events",
+      total_bytes: 240 * 1024 * 1024,
+      main_off: true,
+      toast_off: false,
+      live_rows: 60_000,
+      dead_rows: 30_000,
+      autovacuum_at: 12_050,
+      main_age: 9_000_000,
+      toast_age: 9_000_000,
+      main_freeze_max_age: 200_000_000,
+      toast_freeze_max_age: 200_000_000,
+      last_autovacuum: null,
+    };
+    const overdueRow = (table: string) => ({
+      schema: "public",
+      table,
+      dead_rows: 30_000,
+      autovacuum_at: 12_050,
+      overdue: "yes",
+    });
+    a.sql.autovacuumDisabled = [off];
+    a.sql.deadTuples = [overdueRow("public.events")];
+    const f = deriveFindings(a);
+    const all = f.find((x) => x.heuristicId === "autovacuum_overdue");
+    expect(all?.title).toContain("autovacuum is switched off on all of them");
+    expect(all?.title).not.toContain("vacuum not keeping up");
+    expect(all?.evidence).toContain("public.events");
+    // the standalone finding covers the same table once, as its own card
+    expect(f.filter((x) => x.heuristicId === "autovacuum_disabled_table")).toHaveLength(1);
+
+    a.sql.deadTuples = [overdueRow("public.events"), overdueRow("public.orders")];
+    const mixed = deriveFindings(a).find((x) => x.heuristicId === "autovacuum_overdue");
+    expect(mixed?.title).toContain("vacuum not keeping up");
+    expect(mixed?.evidence).toContain("1 of the 2 tables");
+
+    // planes from before the detectors, or an empty one: nothing new
+    a.sql.autovacuumDisabled = undefined;
+    const old = deriveFindings(a);
+    expect(old.find((x) => x.heuristicId === "autovacuum_overdue")?.evidence).toBeUndefined();
+    expect(old.some((x) => x.heuristicId === "autovacuum_disabled_table")).toBe(false);
+  });
+
+  test("session_timeout_broad and notify_queue_filling come from their planes and skip without them", () => {
+    const a = base();
+    const none = deriveFindings(a);
+    expect(none.some((x) => x.heuristicId === "session_timeout_broad")).toBe(false);
+    expect(none.some((x) => x.heuristicId === "notify_queue_filling")).toBe(false);
+    a.sql.sessionTimeouts = [
+      {
+        scope: "database",
+        name: "transaction_timeout",
+        role: null,
+        role_can_login: null,
+        value: "5s",
+        value_ms: 5000,
+      },
+    ];
+    a.sql.notifyQueue = [{ queue_usage: 0.93, max_pages: "1048576", block_size: "8192" }];
+    const f = deriveFindings(a);
+    expect(f.find((x) => x.heuristicId === "session_timeout_broad")?.severity).toBe("med");
+    expect(f.find((x) => x.heuristicId === "notify_queue_filling")?.severity).toBe("high");
+  });
+
   test("seq_scan_heavy: a table scanned a handful of times is not 'heavy'", () => {
     const a = base();
     a.sql.seqScanHeavy = [

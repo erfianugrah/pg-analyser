@@ -569,6 +569,7 @@ export const NAV_GROUPS = [
     ids: [
       "deadtuples",
       "nevervacuumed",
+      "avdisabled",
       "hotupdates",
       "tablechurn",
       "txid",
@@ -583,7 +584,17 @@ export const NAV_GROUPS = [
   },
   {
     label: "Connections & locks",
-    ids: ["roles", "connections", "pooler", "longrunning", "locks", "lockwave", "blocking"],
+    ids: [
+      "roles",
+      "connections",
+      "sesstimeouts",
+      "notifyq",
+      "pooler",
+      "longrunning",
+      "locks",
+      "lockwave",
+      "blocking",
+    ],
   },
   { label: "Platform services", ids: ["functions", "storage", "auth", "cron", "apivol"] },
   { label: "Collection", ids: ["metrics", "notes"] },
@@ -1587,6 +1598,14 @@ ${capabilitiesSection(a)}`,
           sqlTable(a.sql.neverVacuumed, { mono: ["table"], hide: ["schema"] }),
         )
       : "",
+    avdisabled: a.sql.autovacuumDisabled?.length
+      ? drill(
+          "avdisabled",
+          "Autovacuum switched off",
+          "tables whose storage parameters disable autovacuum (autovacuum_enabled=false on the table or its TOAST relation); autovacuum skips them except to prevent transaction ID wraparound",
+          sqlTable(a.sql.autovacuumDisabled, { mono: ["table"], hide: ["schema"] }),
+        )
+      : "",
     hotupdates: a.sql.hotUpdates.length
       ? drill(
           "hotupdates",
@@ -1734,6 +1753,22 @@ ${capabilitiesSection(a)}`,
           "Connection pooler (Supavisor)",
           "configured pool mode / size per database; route app traffic here (transaction mode, port 6543) instead of direct connections",
           poolerSection(a),
+        )
+      : "",
+    sesstimeouts: a.sql.sessionTimeouts?.length
+      ? drill(
+          "sesstimeouts",
+          "Session and transaction timeouts",
+          "transaction_timeout and idle_session_timeout as set for this database, all roles, individual roles and the server; they end the session, not just the statement",
+          sqlTable(a.sql.sessionTimeouts, { mono: ["role"] }),
+        )
+      : "",
+    notifyq: a.sql.notifyQueue?.length
+      ? drill(
+          "notifyq",
+          "LISTEN/NOTIFY queue",
+          "pg_notification_queue_usage() and the oldest open transaction visible in pg_stat_activity (a listener held in a transaction prevents cleanup of the queue)",
+          sqlTable(a.sql.notifyQueue),
         )
       : "",
     longrunning: show.longrunning

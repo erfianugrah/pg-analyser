@@ -336,6 +336,30 @@ export const THRESHOLDS = {
    * of one a day for a day, or on 3 days with any. */
   timeoutCancelMin: 5,
   timeoutCancelMedCount: 24,
+  /** autovacuum_disabled_table: ignore tables under this total size (heap +
+   * TOAST + indexes). A small table with autovacuum off costs little and is
+   * often a deliberate staging table; at 100 MB the bloat or the missing
+   * ANALYZE starts to show. Ours, not a Postgres line. */
+  autovacuumDisabledMinBytes: 100 * 1024 * 1024,
+  /** autovacuum_disabled_table: med when age(relfrozenxid) of a relation with
+   * autovacuum off is past this share of its autovacuum_freeze_max_age: the
+   * only autovacuum that still reaches it is the anti-wraparound one, and
+   * past half way it is a stretch of the limit away. Ours. */
+  autovacuumDisabledFreezeFrac: 0.5,
+  /** session_timeout_broad: transaction_timeout / idle_session_timeout below
+   * this, applied to every role of a database, to all roles, to the server, or
+   * to postgres / service_role / supabase_admin, ends sessions that are fine
+   * at that length (a migration, a report, a pooled connection waiting for
+   * work). Ten minutes is above what a well-behaved request path needs and
+   * below the hour-scale jobs that hit it; ours, not a Postgres line. */
+  transactionTimeoutBroadMs: 10 * 60_000,
+  idleSessionTimeoutBroadMs: 10 * 60_000,
+  /** notify_queue_filling: pg_notification_queue_usage() is the fraction of the
+   * pending-notification queue in use (8 GB in a standard installation, per the
+   * NOTIFY docs, which warn in the log at half full). Past half is med; at 90%
+   * NOTIFY commits are close to failing, high. */
+  notifyQueueMedFrac: 0.5,
+  notifyQueueHighFrac: 0.9,
   /** table_write_churn: (inserts + updates + deletes) / live rows / stats-window
    * days at or above this is a table whose rows are rewritten several times a
    * day. 5 sits under the lowest of the three tables the rule was written from
@@ -2584,6 +2608,81 @@ VACUUM (FREEZE, VERBOSE) <schema>.<oldest_table>;`,
     remediation:
       "Attribute each event first (the verify step). For the OOM killer: lower per-backend memory (work_mem, maintenance_work_mem, connection count) or move to a larger instance. For a backend crash: capture the FATAL/PANIC context and the statement, and check for extension or version bugs. A managed project's host events are the provider's to explain; raise them with the times listed here.",
     docUrl: "https://www.postgresql.org/docs/current/server-shutdown.html",
+    reviewed: R,
+  },
+  autovacuum_disabled_table: {
+    id: "autovacuum_disabled_table",
+    plane: "Vacuum",
+    sql: "-- take the switch off (a table, a materialized view; the toast. form for a TOAST relation):\nALTER TABLE <schema>.<table> RESET (autovacuum_enabled, toast.autovacuum_enabled);\nVACUUM (ANALYZE) <schema>.<table>;\n-- what is set where:\nSELECT c.oid::regclass AS rel, c.reloptions, t.reloptions AS toast_reloptions\nFROM pg_class c LEFT JOIN pg_class t ON t.oid = c.reltoastrelid\nWHERE c.reloptions IS NOT NULL OR t.reloptions IS NOT NULL;",
+    howToVerify:
+      "Re-run the query above: no autovacuum_enabled=false should remain on the table or its toast. relation. After the next burst of updates or deletes, pg_stat_user_tables.last_autovacuum for it should move and n_dead_tup should fall; if it stays disabled on purpose, check that a scheduled VACUUM (ANALYZE) shows up in last_vacuum and last_analyze, and keep an eye on age(relfrozenxid) against autovacuum_freeze_max_age.",
+    whyItMatters:
+      "The Postgres docs: with autovacuum_enabled false 'this table will not be autovacuumed, except to prevent transaction ID wraparound'. So dead rows are not cleaned up on the usual thresholds, the table is not re-analyzed for the planner, and the table and its indexes grow and slow down until someone vacuums by hand. The one autovacuum that still reaches it is the anti-wraparound run, which only starts once age(relfrozenxid) passes autovacuum_freeze_max_age, scans every page that may hold unfrozen XIDs (an aggressive scan) and is not interrupted by conflicting lock requests, so it arrives late. Switching it off is a legitimate choice for a staging table that something else vacuums and analyzes on a schedule; the data cannot show whether that is the case here.",
+    remediation:
+      "If it was not deliberate, remove the parameter (RESET autovacuum_enabled, and toast.autovacuum_enabled for the TOAST relation), then VACUUM (ANALYZE) once. If a large hot table made autovacuum run too often, tune autovacuum_vacuum_scale_factor and the cost limits for that table instead of turning autovacuum off. If it stays off on purpose, schedule VACUUM (ANALYZE) and watch age(relfrozenxid).",
+    docUrl: `${PG}sql-createtable.html#RELOPTION-AUTOVACUUM-ENABLED`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL routine vacuuming: the autovacuum daemon",
+        url: `${PG}routine-vacuuming.html#AUTOVACUUM`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: preventing transaction ID wraparound failures",
+        url: `${PG}routine-vacuuming.html#VACUUM-FOR-WRAPAROUND`,
+      },
+    ],
+    reviewed: R,
+  },
+  session_timeout_broad: {
+    id: "session_timeout_broad",
+    plane: "Config",
+    sql: "-- where the limits are set (database, role, role in database; both NULL = all):\nSELECT d.datname, r.rolname, s.setconfig\nFROM pg_db_role_setting s\nLEFT JOIN pg_database d ON d.oid = s.setdatabase\nLEFT JOIN pg_roles r ON r.oid = s.setrole;\n-- move the limit to the roles that need it:\nALTER DATABASE <db> RESET transaction_timeout;\nALTER ROLE <app_role> SET transaction_timeout = '30s';",
+    howToVerify:
+      "Connect as the affected roles (one per kind: postgres, service_role, the application roles) and run SHOW transaction_timeout and SHOW idle_session_timeout: only the roles meant to have a limit should show one. With log access, search the server log for 'terminating connection due to transaction timeout' and 'terminating connection due to idle-session timeout': there should be none from roles that were not meant to be limited.",
+    whyItMatters:
+      "These two timeouts end the session, not just the statement: the server sends a FATAL error (SQLSTATE 25P04 transaction_timeout, 57P05 idle_session_timeout, errcodes appendix; reproduced on PG 17 as 'FATAL: terminating connection due to transaction timeout') and closes the connection, so the client sees a dropped connection and an open transaction is rolled back. Set on a database, for all roles or on the server they reach every role at login that has no setting of its own (a role-in-database setting beats a role setting, which beats a database setting, which beats an all-roles one), including migrations, dashboards, the pooler's server connections and background workers. The Postgres docs say to be wary of idle_session_timeout on connections made through connection-pooling software, which may not react well to unexpected connection closure, and to apply it only to particular users, and not to set transaction_timeout in postgresql.conf because it would affect all sessions.",
+    remediation:
+      "Set the limit on the roles that should have it (ALTER ROLE <app_role> SET transaction_timeout = '30s') and clear the broad one (ALTER DATABASE <db> RESET ..., or ALTER ROLE ALL RESET ...). A job that needs longer gets its own role or SET LOCAL. Clients and poolers must be ready to reconnect after the FATAL, and a role-level setting only applies to new logins.",
+    docUrl: `${PG}runtime-config-client.html#GUC-TRANSACTION-TIMEOUT`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL idle_session_timeout",
+        url: `${PG}runtime-config-client.html#GUC-IDLE-SESSION-TIMEOUT`,
+      },
+      {
+        tier: "mechanism",
+        label: "ALTER ROLE: how role and database settings combine",
+        url: `${PG}sql-alterrole.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL error codes: 25P04 and 57P05",
+        url: `${PG}errcodes-appendix.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  notify_queue_filling: {
+    id: "notify_queue_filling",
+    plane: "Connections",
+    sql: "-- how full the queue is (0 to 1):\nSELECT pg_notification_queue_usage();\n-- the oldest open transactions (the listener is usually one of them):\nSELECT pid, usename, state, now() - xact_start AS xact_age\nFROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start LIMIT 5;",
+    howToVerify:
+      "SELECT pg_notification_queue_usage() again after the oldest transactions have ended: it should fall back toward 0 (reproduced on PG 17: usage went from 62.5% to 0 as soon as the listening session committed). The server log line 'NOTIFY queue is N% full' names the process holding the queue in its DETAIL line.",
+    whyItMatters:
+      "Notifications wait in one shared queue until every listening session has processed them (8 GB in a standard installation). When the queue is full, transactions that call NOTIFY fail at commit. A session that ran LISTEN and then sits in a transaction for a long time prevents the queue from being cleaned up, so it fills even at a low notification rate; the Postgres docs add that once the queue is half full the log carries warnings that point at that session.",
+    remediation:
+      "Find the session that holds the queue: the log warning (DETAIL 'The server process with PID <pid> is among those with the oldest transactions') or the oldest open transaction in the evidence, then end its transaction (or pg_terminate_backend it if it is stuck). Keep listening sessions out of long transactions: LISTEN on a dedicated connection that runs no transactions, and set idle_in_transaction_session_timeout for the role. If the listeners are healthy and producers simply outpace them, batch or coalesce notifications and keep payloads small.",
+    docUrl: `${PG}sql-notify.html`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: pg_notification_queue_usage",
+        url: `${PG}functions-info.html`,
+      },
+    ],
     reviewed: R,
   },
   scrape_down: {

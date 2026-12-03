@@ -552,6 +552,15 @@ export const Analysis = z.object({
     authAudit: SqlRows.default([]),
     authMfa: SqlRows.default([]),
     cronJobs: SqlRows.default([]),
+    // Maintenance signals (work-pg-analyser#58 H1, src/maintsql.ts): tables with
+    // autovacuum switched off, transaction_timeout / idle_session_timeout as set
+    // per database / role / server, and the LISTEN/NOTIFY queue. OPTIONAL, not
+    // defaulted: an analysis.json from before the planes lacks them (the
+    // findings skip), and a plane that failed or was not reachable at collection
+    // is [] with a collection note, like every other SQL plane.
+    autovacuumDisabled: SqlRows.optional(),
+    sessionTimeouts: SqlRows.optional(),
+    notifyQueue: SqlRows.optional(),
     // ASH-lite wait-event samples (Check 6): an array of point-in-time
     // histograms taken ~500ms apart during collection. Repeated 'Lock' waits =
     // live contention during the run. Back-compat default.

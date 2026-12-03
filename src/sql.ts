@@ -1,5 +1,6 @@
 import { NON_APP_SCHEMAS_SQL } from "./appschema.ts";
 import { SIZED_PARAMS } from "./configstate.ts";
+import { gucMsSql, MAINT_QUERIES } from "./maintsql.ts";
 import { managedRoleSql } from "./managedroles.ts";
 
 /**
@@ -710,12 +711,7 @@ export const QUERIES = {
       ) o on true
     ), ms as (
       select eff.*,
-        case when raw ~ '^\\s*[0-9]+(\\.[0-9]+)?\\s*(us|ms|s|min|h|d)?\\s*$'
-          then substring(raw from '^\\s*([0-9.]+)')::numeric
-            * case lower(coalesce(substring(raw from '([a-zA-Z]+)\\s*$'), 'ms'))
-                when 'us' then 0.001 when 's' then 1000 when 'min' then 60000
-                when 'h' then 3600000 when 'd' then 86400000 else 1 end
-        end as timeout_ms
+        ${gucMsSql("raw")} as timeout_ms
       from eff
     )
     select
@@ -2144,6 +2140,9 @@ export const QUERIES = {
     join pg_namespace n on n.oid = p.pronamespace
     where p.prosecdef
       and p.prorettype in ('trigger'::regtype, 'event_trigger'::regtype)`,
+
+  // Maintenance-signal planes (work-pg-analyser#58 H1): src/maintsql.ts.
+  ...MAINT_QUERIES,
 } as const;
 
 export type QueryKey = keyof typeof QUERIES;
