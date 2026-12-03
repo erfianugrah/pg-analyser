@@ -2295,17 +2295,22 @@ select application_name, backend_xmin, age(backend_xmin) as xmin_age from pg_sta
   wraparound_log_warning: {
     id: "wraparound_log_warning",
     plane: "Vacuum",
-    sql: `-- check database age and the oldest table's age:
-select datname, age(datfrozenxid) as datfrozenxid_age, (2^31 - 1000000) - age(datfrozenxid) as remaining_xids from pg_database where datname = current_database();
-select schemaname, tablename, age(relfrozenxid) as relfrozenxid_age from pg_tables join pg_class on relname = tablename where schemaname not in ('pg_catalog','information_schema') order by age(relfrozenxid) desc limit 5;
--- then vacuum the oldest table:
-VACUUM (FREEZE, VERBOSE, ANALYZE) <schema>.<oldest_table>;`,
+    sql: `-- how far is the freeze age from the ceiling, and which thresholds apply?
+select datname, age(datfrozenxid) as xid_age, (2^31 - 1000000) - age(datfrozenxid) as xid_remaining, mxid_age(datminmxid) as mxid_age from pg_database where datname = current_database();
+select name, setting from pg_settings where name in ('server_version', 'autovacuum_freeze_max_age', 'vacuum_freeze_min_age', 'autovacuum_multixact_freeze_max_age');
+select c.oid::regclass as relation, age(c.relfrozenxid) as xid_age from pg_class c where c.relkind in ('r', 'm', 't') order by age(c.relfrozenxid) desc limit 5;
+-- what holds the VACUUM cutoff back (xmin_horizon_blocked lists all four holder classes):
+select slot_name, age(xmin) as xmin_age, age(catalog_xmin) as catalog_xmin_age from pg_replication_slots where xmin is not null or catalog_xmin is not null;
+select gid, age(transaction) as xid_age from pg_prepared_xacts;
+select pid, state, age(backend_xmin) as xmin_age, now() - xact_start as xact_age from pg_stat_activity where backend_xmin is not null order by age(backend_xmin) desc limit 5;
+-- once the holder is gone, as a superuser:
+VACUUM (FREEZE, VERBOSE) <schema>.<oldest_table>;`,
     howToVerify:
-      "Review the server log for WARNING/LOG lines with 'vacuum', 'wraparound', 'xmin' keywords. After vacuuming the oldest tables, the warnings should stop appearing and the remaining XID count should climb back above 40M.",
+      "Check the log timestamps against now: VACUUM logs these warnings, so a recent line means the horizon was held back at that VACUUM. Run the queries above. If age(datfrozenxid) and mxid_age are far under the ceiling and no holder is older than autovacuum_freeze_max_age, the held-back horizon has probably cleared: re-collect after the next autovacuum round. After clearing a holder, VACUUM one table and confirm the 'is far in the past' warning does not repeat. For a 'must be vacuumed within / before' line, the remaining count must climb back above the warn distance (40M on PG14-18, 100M on PG19).",
     whyItMatters:
-      "Postgres itself is warning that transaction-ID wraparound is imminent. This is the strongest possible evidence from the database - more authoritative than any estimate based on current age. When Postgres logs these warnings, vacuum must be prioritized immediately to prevent a hard outage.",
+      "Two different Postgres warnings are graded here. 'must be vacuumed within N transactions' (or 'before N more MultiXactIds') is the wraparound warning itself: Postgres logs it only once the counter is inside 40M of the wrap limit on PG14-18 (100M on PG19), and refuses new XIDs 3M before it, so it is the strongest evidence the database gives. 'cutoff ... is far in the past' (PG16+; 'oldest xmin' / 'oldest multixact is far in the past' on PG15 and earlier) is logged by VACUUM when its cutoff is older than autovacuum_freeze_max_age: an old transaction, prepared transaction, replication slot or standby feedback holds the horizon back, and VACUUM cannot freeze past that horizon, so dead rows pile up and datfrozenxid stops advancing. That is the early signal. The wrap limit is usually still far away, so the grade follows the measured freeze age.",
     remediation:
-      "Priority one: run anti-wraparound vacuum as a superuser immediately. First clear any xmin holders (old replication slots, prepared transactions, long-running backends, hot standby feedback) per xmin_horizon_blocked. Then VACUUM the oldest tables repeatedly until datfrozenxid stops advancing and no more warnings appear in the log. An anti-wraparound vacuum cannot be killed, so let it run to completion.",
+      "Find what holds the horizon (the xmin_horizon_blocked queries list the four classes: long or idle-in-transaction backends, prepared transactions, replication slots, standbys with hot_standby_feedback) and clear it: end the transaction (pg_terminate_backend), COMMIT or ROLLBACK PREPARED, drop the slot or let its consumer catch up, or turn off the standby's feedback. Then VACUUM the oldest tables as a superuser (a non-superuser VACUUM skips the system catalogs, which hold datfrozenxid back) until age(datfrozenxid) falls. If the log has the wrap warning ('must be vacuumed within'), do this now: Postgres does not interrupt an anti-wraparound autovacuum when another session wants a conflicting lock, so let it finish rather than cancelling it.",
     docUrl: "https://www.postgresql.org/docs/current/routine-vacuuming.html",
     reviewed: R,
   },

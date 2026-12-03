@@ -1,6 +1,7 @@
 import { appRows, isAppSchema } from "./appschema.ts";
 import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
 import { dataApiFindings } from "./dataapi.ts";
+import { freezeLogFinding } from "./freezelog.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
 import { clientCacheNote, clientWriteFinding } from "./iostats.ts";
 import { lintFix } from "./lints.ts";
@@ -2381,28 +2382,18 @@ export function deriveFindings(a: Analysis): Finding[] {
       }
     }
   }
-  // Wraparound log warning: Postgres itself is warning that wraparound is
-  // imminent. This is the strongest possible evidence and outranks every estimate.
-  if (
-    a.sql.freezeLog &&
-    (a.sql.freezeLog.mustVacuumWithin !== null || a.sql.freezeLog.oldestXminWarnings > 0)
-  ) {
-    out.push({
-      severity: "high",
-      category: "Capacity",
-      title:
-        a.sql.freezeLog.mustVacuumWithin !== null
-          ? `Server log shows freeze warnings: must vacuum within ${a.sql.freezeLog.mustVacuumWithin.toLocaleString()} transactions`
-          : "Server log shows freeze warnings: oldest xmin far in the past, immediate action required",
-      evidence:
-        `${a.sql.freezeLog.mustVacuumWithin !== null ? `Warning: must vacuum within ${a.sql.freezeLog.mustVacuumWithin.toLocaleString()} transactions. ` : ""}` +
-        `${a.sql.freezeLog.oldestXminWarnings > 0 ? `${a.sql.freezeLog.oldestXminWarnings} oldest-xmin warning(s). ` : ""}` +
-        `${a.sql.freezeLog.antiWraparoundVacuums > 0 ? `${a.sql.freezeLog.antiWraparoundVacuums} anti-wraparound vacuum(s) logged on ${a.sql.freezeLog.relations.join(", ")}. ` : ""}` +
-        `Priority: clear xmin holders and run VACUUM immediately.`,
-      anchor: "#txid",
-      ...meta("wraparound_log_warning"),
-    });
-  }
+  // Wraparound log warning (work-pg-analyser#51): Postgres's own wrap warning
+  // is high; the "cutoff far in the past" warnings are graded by the measured
+  // freeze age and name the holders found above. See freezeLogFinding.
+  const freezeLogF = freezeLogFinding(
+    a,
+    allHolders_,
+    !errored.has("sql:replicationSlots") &&
+      !errored.has("sql:preparedXacts") &&
+      !errored.has("sql:xminHolders") &&
+      !errored.has("sql:replicationXmin"),
+  );
+  if (freezeLogF) out.push(freezeLogF);
   // Sequence exhaustion: an int4/serial sequence nearing 2^31 - a hard INSERT
   // failure when it fills, the third "counter hits a ceiling" class alongside
   // txid/multixact. The SQL surfaces sequences >=70% used (app schemas only).

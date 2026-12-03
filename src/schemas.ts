@@ -593,7 +593,12 @@ export const Analysis = z.object({
     freezeLog: z
       .object({
         mustVacuumWithin: z.number().nullable(),
+        // Added with the PG16 wording + multixact variants (work-pg-analyser#51).
+        // optional(), not default(0): a snapshot stored before then never counted
+        // them, so "absent" is "not recorded", not "none seen".
+        mustVacuumMultixactsBefore: z.number().nullable().optional(),
         oldestXminWarnings: z.number(),
+        oldestMultixactWarnings: z.number().optional(),
         antiWraparoundVacuums: z.number(),
         relations: z.array(z.string()),
         samples: z.array(z.string()),

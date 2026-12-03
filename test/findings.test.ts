@@ -1281,6 +1281,37 @@ describe("deriveFindings", () => {
     expect(deriveFindings(a).some((x) => x.anchor === "#txid")).toBe(false);
   });
 
+  test("wraparound_log_warning through deriveFindings: cutoff warning is med, names the slot, and the holder planes gate the wording", () => {
+    const a = base();
+    a.sql.freezeLog = {
+      mustVacuumWithin: null,
+      mustVacuumMultixactsBefore: null,
+      oldestXminWarnings: 7,
+      oldestMultixactWarnings: 0,
+      antiWraparoundVacuums: 0,
+      relations: [],
+      samples: [],
+    };
+    a.sql.databaseFreezeAge = [{ xid_age: 250_000_000, remaining: 1_896_483_648 }];
+    a.sql.replicationSlots = [
+      { slot_name: "cdc_slot", slot_type: "logical", active: true, xmin_age: 240_000_000 },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "wraparound_log_warning");
+    expect(f?.severity).toBe("med");
+    expect(f?.title).toContain("held back far in the past");
+    expect(f?.evidence).toContain("cdc_slot");
+    // A failed holder plane must not read as "no holder".
+    a.sql.replicationSlots = [];
+    a.errors = [{ source: "sql:xminHolders", message: "denied" }];
+    const g = deriveFindings(a).find((x) => x.heuristicId === "wraparound_log_warning");
+    expect(g?.evidence).toContain("did not all run");
+    // The wrap warning itself stays high.
+    a.sql.freezeLog.mustVacuumWithin = 30_000_000;
+    expect(
+      deriveFindings(a).find((x) => x.heuristicId === "wraparound_log_warning")?.severity,
+    ).toBe("high");
+  });
+
   test("inactive replication slot retaining WAL -> high Capacity finding", () => {
     const a = base();
     a.sql.replicationSlots = [
