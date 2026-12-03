@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type FreezeSummary, freezeLogFinding, parseFreezeLog } from "../src/freezelog.ts";
+import {
+  type FreezeSummary,
+  freezeLogFinding,
+  parseFreezeLog,
+  serverVersionNum,
+  wrapWarnRemaining,
+} from "../src/freezelog.ts";
 import { THRESHOLDS } from "../src/heuristics.ts";
 import { type Analysis, Analysis as AnalysisSchema } from "../src/schemas.ts";
 
@@ -442,5 +448,83 @@ describe("freezeLogFinding", () => {
     ).shape.freezeLog;
     expect(() => shape.parse(old)).not.toThrow();
     expect(() => shape.parse(logOf({ oldestMultixactWarnings: 1 }))).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The wrap-warn distance is version-dependent (work-pg-analyser#60). Source,
+// read 2026-12-03: REL_14..REL_18 varsup.c "xidWarnLimit = xidWrapLimit -
+// 40000000" and multixact.c "multiWarnLimit = multiWrapLimit - 40000000";
+// REL_19_STABLE the same two lines with 100000000.
+// ---------------------------------------------------------------------------
+const settings = (version: string) => ({
+  pgSettings: [{ name: "server_version", setting: version }],
+});
+
+describe("wrap-warn distance by server version", () => {
+  test("wrapWarnRemaining is 100M from PG19 and 40M below it or when unknown", () => {
+    expect(wrapWarnRemaining(190000)).toBe(100_000_000);
+    expect(wrapWarnRemaining(190001)).toBe(100_000_000);
+    expect(wrapWarnRemaining(180000)).toBe(40_000_000);
+    expect(wrapWarnRemaining(140000)).toBe(40_000_000);
+    expect(wrapWarnRemaining(null)).toBe(40_000_000);
+  });
+
+  test("serverVersionNum reads the major from pgSettings server_version", () => {
+    const of = (v: string | null) =>
+      serverVersionNum(analysis(null, v === null ? {} : settings(v)));
+    expect(of("19.0 (Debian 19.0-1.pgdg120+1)")).toBe(190000);
+    expect(of("17.6")).toBe(170000);
+    expect(of("19beta1")).toBe(190000);
+    expect(of(null)).toBeNull();
+    expect(of("")).toBeNull();
+  });
+
+  const cutoffAt80M = (version: string | null) =>
+    freezeLogFinding(
+      analysis(logOf({ oldestXminWarnings: 4 }), {
+        ...(version === null ? {} : settings(version)),
+        databaseFreezeAge: [{ xid_age: 2_146_483_648 - 80_000_000, remaining: 80_000_000 }],
+      }),
+      [],
+      true,
+    );
+
+  test("a cutoff warning at 80M remaining is high on PG19 and med on PG17 or an unknown version", () => {
+    expect(cutoffAt80M("19.0")?.severity).toBe("high");
+    expect(cutoffAt80M("19.0")?.evidence).toContain("wrap-warn distance on PG19");
+    expect(cutoffAt80M("17.6")?.severity).toBe("med");
+    expect(cutoffAt80M(null)?.severity).toBe("med");
+    expect(cutoffAt80M(null)?.evidence).toContain("server version was not collected");
+  });
+
+  test("a multixact cutoff warning at 80M remaining follows the same version split", () => {
+    const at = (version: string) =>
+      freezeLogFinding(
+        analysis(logOf({ oldestMultixactWarnings: 2 }), {
+          ...settings(version),
+          multixactWraparound: [
+            { table: "public.t", mxid_age: 2_066_483_648, remaining: 80_000_000 },
+          ],
+        }),
+        [],
+        true,
+      )?.severity;
+    expect(at("19.0")).toBe("high");
+    expect(at("18.1")).toBe("med");
+  });
+
+  test("a logged wrap warning is clear of the distance at 80M remaining on PG17 but not on PG19", () => {
+    const at = (version: string) =>
+      freezeLogFinding(
+        analysis(logOf({ mustVacuumWithin: 21_000_000 }), {
+          ...settings(version),
+          databaseFreezeAge: [{ xid_age: 2_066_483_648, remaining: 80_000_000 }],
+        }),
+        [],
+        true,
+      )?.evidence;
+    expect(at("17.6")).toContain("predates a recovery or names another database");
+    expect(at("19.0")).not.toContain("predates a recovery");
   });
 });

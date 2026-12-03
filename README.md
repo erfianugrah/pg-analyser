@@ -839,11 +839,12 @@ findings (`statement_timeout_headroom`) use the pg_stat_statements age, and
 not shown in Infrastructure. Postgres resets counters and vacuum/analyze timestamps when it
 starts from an unclean shutdown, a crash or a recovery, so a
 10-day window means "since then", not "ever". Titles say so where it matters
-("no vacuum on record in the ~10d stats window"), and most counter findings
-(unused indexes, cache hit, autovacuum overdue, the pg_stat_io and
-statement_timeout ones) carry a low-confidence caveat and a low grade below a
-7-day window of their own family; `seq_scan_heavy`, `toast_cache_cold` and
-`stale_table_stats` do not yet. The report header names the
+("no vacuum on record in the ~10d stats window"), and the counter findings
+(unused indexes, cache hit, autovacuum overdue, `seq_scan_heavy`,
+`toast_cache_cold`, the pg_stat_io and statement_timeout ones) carry a
+low-confidence caveat and a low grade below a 7-day window of their own
+family. `stale_table_stats` gets the caveat text but no cap: it is always low
+and reports the reset itself, so a short window is its normal case. The report header names the
 pg-analyser version that produced it; if it is behind the tree you are
 reading, rebuild before attributing a finding to a rule.
 

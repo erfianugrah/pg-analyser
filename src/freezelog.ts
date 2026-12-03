@@ -195,7 +195,33 @@ interface Measured {
 }
 
 /** The widest wrap-warn distance of any release (PG19 100M; PG14-18 40M). */
-const WRAP_WARN_MAX = 100_000_000;
+const WRAP_WARN_MAX = THRESHOLDS.freezeWarnRemainingPg19;
+
+/**
+ * server_version_num of the connected server, from the collected pgSettings
+ * `server_version` ("19.0 (Debian ...)", "17.6", "19beta1"): the major times
+ * 10000. The pgSettings plane carries no server_version_num, and the wrap-warn
+ * distance only changes at a major. Null when the plane is absent or
+ * unparseable.
+ */
+export function serverVersionNum(a: Analysis): number | null {
+  const v = (a.sql.pgSettings ?? []).find((r) => r.name === "server_version")?.setting;
+  const m = /^\s*(\d+)/.exec(String(v ?? ""));
+  return m?.[1] ? Number(m[1]) * 10000 : null;
+}
+
+/**
+ * Distance from the wrap limit at which Postgres starts logging "must be
+ * vacuumed within / before" (xidWarnLimit and multiWarnLimit): 40M on
+ * PG14-18, 100M from PG19 (REL_19_STABLE varsup.c and multixact.c). An unknown
+ * version gets the PG14-18 value, the narrower line, so no card is graded on a
+ * warning Postgres may not be logging.
+ */
+export function wrapWarnRemaining(versionNum: number | null): number {
+  return versionNum != null && versionNum >= 190000
+    ? THRESHOLDS.freezeWarnRemainingPg19
+    : THRESHOLDS.freezeWarnRemaining;
+}
 
 const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
 const cell = (v: unknown): number => (v == null || v === "" ? Number.NaN : Number(v));
@@ -253,8 +279,8 @@ function holderEvidence(holders: XminHolder[], checked: boolean, cutoff: boolean
  * the warn distance of the wrap limit. The "far in the past" cutoff warnings
  * fire at autovacuum_freeze_max_age (vacuum.c), so on their own they grade by
  * what the run measured: HIGH only when the measured remaining of the same
- * kind (xid for xmin, multixact for multixact) is already at
- * THRESHOLDS.freezeWarnRemaining, else MED. Without a measurement they stay
+ * kind (xid for xmin, multixact for multixact) is already inside
+ * wrapWarnRemaining(server version), else MED. Without a measurement they stay
  * MED: the log cannot say how far the wrap limit is, and it cannot name the
  * holder either, so the evidence lists what SQL found and says when it found
  * nothing.
@@ -279,7 +305,8 @@ export function freezeLogFinding(
 
   const xidNow = measured([...a.sql.txidWraparound, ...a.sql.databaseFreezeAge], "xid_age");
   const mxNow = measured(a.sql.multixactWraparound, "mxid_age");
-  const warnAt = THRESHOLDS.freezeWarnRemaining;
+  const ver = serverVersionNum(a);
+  const warnAt = wrapWarnRemaining(ver);
   const tight =
     (xmin > 0 && xidNow !== null && xidNow.remaining <= warnAt) ||
     (mx > 0 && mxNow !== null && mxNow.remaining <= warnAt);
@@ -301,9 +328,11 @@ export function freezeLogFinding(
     // The warning names the cluster's oldest database and is dated; the
     // measurement is this run's connected database. A measurement clear of the
     // warn distance means one of those differs from what the log saw.
+    // Without a known version only the widest distance proves "clear".
+    const clearAt = ver == null ? WRAP_WARN_MAX : warnAt;
     const clear =
-      (mustXid !== null && xidNow !== null && xidNow.remaining > WRAP_WARN_MAX) ||
-      (mustMx !== null && mxNow !== null && mxNow.remaining > WRAP_WARN_MAX);
+      (mustXid !== null && xidNow !== null && xidNow.remaining > clearAt) ||
+      (mustMx !== null && mxNow !== null && mxNow.remaining > clearAt);
     if (clear)
       ev.push(
         "The measured remaining below is clear of the warn distance, so the logged warning predates a recovery or names another database in the cluster: check the log line's date and database name.",
@@ -328,7 +357,13 @@ export function freezeLogFinding(
     ...(mx > 0 || mustMx !== null ? [describeAge("Multixact", "MultiXactIds", mxNow)] : []),
   ];
   if (seen.length) ev.push(seen.join(" "));
-  if (cutoffN > 0) ev.push(`Graded high at ${fmt(warnAt)} or fewer remaining, else med.`);
+  if (cutoffN > 0) {
+    const basis =
+      ver == null
+        ? "Postgres's PG14-18 wrap-warn distance; the server version was not collected"
+        : `Postgres's wrap-warn distance on PG${ver / 10000}`;
+    ev.push(`Graded high at ${fmt(warnAt)} or fewer remaining (${basis}), else med.`);
+  }
   ev.push(holderEvidence(holders, holdersChecked, cutoffN > 0));
   if (log.antiWraparoundVacuums > 0)
     ev.push(

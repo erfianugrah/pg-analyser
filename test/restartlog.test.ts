@@ -220,8 +220,7 @@ const CSV_SEGV = [
 ];
 
 describe("crash attribution", () => {
-  // Starts under two minutes apart count as one startup (STARTUP_GROUP_S), so
-  // separate the fixtures by a day where a test needs two restarts.
+  // A day later, for tests that need a clearly newer restart (chunk order).
   const nextDay = (lines: string[]) => lines.map((l) => l.replaceAll("2026-12-03", "2026-12-04"));
   const one = (lines: string[]) => {
     const s = parseRestartLog(lines.join("\n"))!;
@@ -334,19 +333,131 @@ describe("crash attribution", () => {
     expect(s.restarts[0]!.crash).toBeUndefined();
   });
 
-  test("a crash line more than five minutes before the start is not attached", () => {
+  test("a crash line more than five minutes before the start is not attached to it, and is not dropped", () => {
     const s = parseRestartLog(
       [
         "2026-12-03 05:00:00.000 UTC [1] LOG:  server process (PID 9) was terminated by signal 11: Segmentation fault",
         "2026-12-03 05:06:00.000 UTC [90] LOG:  database system was not properly shut down; automatic recovery in progress",
       ].join("\n"),
     )!;
-    expect(s.restarts[0]!.verdict).toBe("crash");
-    expect(s.restarts[0]!.crash).toBeUndefined();
+    // The start is a crash-recovery start with no logged cause; the earlier
+    // crash line has no start of its own in the text (work-pg-analyser#62).
+    expect(s.restarts.map((r) => r.verdict)).toEqual(["crash_start_unseen", "crash"]);
+    expect(s.restarts[0]!.crash).toMatchObject({ signal: 11, kind: "backend" });
+    expect(s.restarts[1]!.crash).toBeUndefined();
+    expect(s.total).toBe(2);
   });
 
-  test("a crash with no start line in the text produces no summary", () => {
-    expect(parseRestartLog(SEGV_WALSENDER.slice(0, 2).join("\n"))).toBeNull();
+  // work-pg-analyser#62 (a): two crash cycles under STARTUP_GROUP_S (2 min)
+  // apart used to fold into one restart, so the second crash lost its
+  // attribution. These fixtures are the real back-to-back crashes above, 4 to
+  // 9 seconds apart.
+  test("crashes seconds apart are separate restarts, each with its own cause", () => {
+    const s = parseRestartLog(
+      [...SEGV_WALSENDER, ...SEGV_CHECKPOINTER, ...KILL9_BACKEND].join("\n"),
+    )!;
+    expect(s.total).toBe(3);
+    expect(s.restarts.map((r) => r.crash?.kind)).toEqual([
+      "walsender",
+      "checkpointer process",
+      "backend",
+    ]);
+    expect(s.restarts.map((r) => r.verdict)).toEqual(["crash", "crash", "crash"]);
+    expect(s.restarts.map((r) => r.crash?.signal)).toEqual([11, 11, 9]);
+    expect(s.restarts[0]!.crash?.command).toBe("START_REPLICATION");
+  });
+
+  test("the same holds when the chunks arrive newest-first", () => {
+    const s = parseRestartLog(
+      [...KILL9_BACKEND, ...SEGV_CHECKPOINTER, ...SEGV_WALSENDER].join("\n"),
+    )!;
+    expect(s.restarts.map((r) => r.crash?.kind)).toEqual([
+      "walsender",
+      "checkpointer process",
+      "backend",
+    ]);
+  });
+
+  test("a second start with no crash line of its own is still a second start", () => {
+    // The postmaster logs only the first crash of a reinitialisation cycle, and
+    // a start's two lines are never repeated inside one startup, so a repeated
+    // 'was interrupted' line is a new startup even with no crash line before it.
+    const s = parseRestartLog(
+      [...SEGV_VACUUM, ...REINIT("2026-12-03 05:49:10.000", 301, "2026-12-03 05:48:18")].join("\n"),
+    )!;
+    expect(s.total).toBe(2);
+    expect(s.restarts[0]!.crash).toMatchObject({ command: "VACUUM" });
+    expect(s.restarts[1]!.crash).toBeUndefined();
+    expect(s.restarts[1]!.verdict).toBe("crash");
+  });
+
+  test("the two lines of one startup stay one restart", () => {
+    const s = parseRestartLog(SEGV_WALSENDER.join("\n"))!;
+    expect(s.total).toBe(1);
+  });
+
+  // work-pg-analyser#62 (b): a crash line whose start is not in the text.
+  test("a log that ends right after a crash reports it as a crash whose start was not seen", () => {
+    const s = parseRestartLog(SEGV_WALSENDER.slice(0, 2).join("\n"))!;
+    expect(s.total).toBe(1);
+    expect(s.restarts[0]).toEqual({
+      at: "2026-12-03 05:48:31",
+      stopAt: null,
+      stopMode: null,
+      shutdownCheckpoint: "none",
+      shutDownLogged: false,
+      startup: null,
+      verdict: "crash_start_unseen",
+      crash: {
+        at: "2026-12-03 05:48:31",
+        process: "server process",
+        signal: 11,
+        signalName: "Segmentation fault",
+        exitCode: null,
+        kind: "walsender",
+        command: "START_REPLICATION",
+      },
+    });
+    // The crash line is the only matched line, so the coverage is that line.
+    expect(s.coverage).toMatchObject({
+      from: "2026-12-03 05:48:31",
+      to: "2026-12-03 05:48:31",
+      lines: 1,
+    });
+  });
+
+  test("a trailing crash is ordered after the restarts before it, and counted in the coverage", () => {
+    const s = parseRestartLog([...CLEAN, ...nextDay(SEGV_WALSENDER.slice(0, 2))].join("\n"))!;
+    expect(s.restarts.map((r) => r.verdict)).toEqual(["clean", "crash_start_unseen"]);
+    expect(s.coverage.to).toBe("2026-12-04 05:48:31");
+    expect(s.coverage.lines).toBe(6);
+  });
+
+  test("a crash with a start in the text is not also reported as unseen", () => {
+    const s = parseRestartLog(SEGV_WALSENDER.join("\n"))!;
+    expect(s.restarts.map((r) => r.verdict)).toEqual(["crash"]);
+  });
+
+  test("an unseen-start crash keeps only the closed command set and no statement text", () => {
+    const dml = parseRestartLog(
+      [
+        "2026-12-03 07:00:00.000 UTC [1] LOG:  server process (PID 9) was terminated by signal 9: Killed",
+        "2026-12-03 07:00:00.000 UTC [1] DETAIL:  Failed process was running: INSERT INTO accounts VALUES ('zzzz-secret') /* marker_dml */",
+      ].join("\n"),
+    )!;
+    expect(dml.restarts[0]!.verdict).toBe("crash_start_unseen");
+    expect(dml.restarts[0]!.crash).toMatchObject({ kind: "backend", command: null, signal: 9 });
+    const json = JSON.stringify(dml);
+    for (const leak of ["INSERT", "accounts", "zzzz-secret", "marker_dml"])
+      expect(json).not.toContain(leak);
+  });
+
+  test("exit codes 0 and 1 alone still make no summary", () => {
+    expect(
+      parseRestartLog(
+        '2026-12-03 06:00:00.000 UTC [1] LOG:  background worker "w" (PID 77) exited with exit code 1',
+      ),
+    ).toBeNull();
   });
 
   test("chunks joined newest-first still pair each crash with its own start", () => {

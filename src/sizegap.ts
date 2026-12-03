@@ -64,14 +64,19 @@ function restartEvidence(a: Analysis, hasOrphans: boolean): string {
     return "Server-log restart history was not collected, so a crash is neither seen nor ruled out.";
   }
   const recovered = rl.restarts.filter((r) => r.startup === "recovery");
+  // A crash line with no start line after it is not a recovery the log shows.
+  const unseen = rl.restarts.filter((r) => r.verdict === "crash_start_unseen");
+  const unseenNote = unseen.length
+    ? ` The postmaster also logged ${plural(unseen.length, "child-process crash", "child-process crashes")} with no restart line after ${unseen.length === 1 ? "it" : "them"} in that text (latest ${unseen[unseen.length - 1]?.at}), so whether the server restarted is not shown.`
+    : "";
   if (recovered.length > 0) {
     const latest = recovered[recovered.length - 1];
-    return `${fmt(recovered.length)} of ${plural(rl.total, "restart")} in the scanned server log ran crash recovery (latest ${latest?.at})${hasOrphans ? "; the modification times of the files above can be compared with that time" : ""}.`;
+    return `${fmt(recovered.length)} of ${plural(rl.total, "restart")} in the scanned server log ran crash recovery (latest ${latest?.at})${hasOrphans ? "; the modification times of the files above can be compared with that time" : ""}.${unseenNote}`;
   }
   const span = rl.coverage
     ? ` (${rl.coverage.from.slice(0, 16)} to ${rl.coverage.to.slice(0, 16)} UTC)`
     : "";
-  return `No restart in the scanned server log${span} ran crash recovery.`;
+  return `No restart in the scanned server log${span} ran crash recovery.${unseenNote}`;
 }
 
 function scanEvidence(a: Analysis, gap: number, otherTablespaceRels: number): string {

@@ -2671,6 +2671,37 @@ describe("index & vacuum depth (Tier B)", () => {
     ).toBe("high");
   });
 
+  // The wrap warning starts 40M before the limit on PG14-18 and 100M on PG19
+  // (work-pg-analyser#60), so 80M remaining is warning territory on PG19 only.
+  test("txid wraparound at 80M remaining is high on PG19 and med on PG17", () => {
+    const at = (version: string) => {
+      const a = base();
+      a.sql.pgSettings = [{ name: "server_version", setting: version }];
+      a.sql.txidWraparound = [
+        { table: "public.t", xid_age: 2_146_483_648 - 80_000_000, remaining: 80_000_000 },
+      ];
+      return deriveFindings(a).find((f) => f.heuristicId === "txid_wraparound");
+    };
+    expect(at("19.0 (Debian 19.0-1)")?.severity).toBe("high");
+    expect(at("19.0 (Debian 19.0-1)")?.evidence).toContain("Postgres is logging warnings");
+    expect(at("17.6")?.severity).toBe("med");
+    expect(at("17.6")?.evidence ?? "").not.toContain("Postgres is logging warnings");
+  });
+
+  test("multixact wraparound at 80M remaining is high on PG19 and med on PG17", () => {
+    const at = (version: string) => {
+      const a = base();
+      a.sql.pgSettings = [{ name: "server_version", setting: version }];
+      a.sql.multixactWraparound = [
+        { table: "public.t", mxid_age: 2_146_483_648 - 80_000_000, remaining: 80_000_000 },
+      ];
+      return deriveFindings(a).find((f) => f.heuristicId === "multixact_wraparound");
+    };
+    expect(at("19.0")?.severity).toBe("high");
+    expect(at("19.0")?.evidence).toContain("Postgres is logging warnings");
+    expect(at("17.6")?.severity).toBe("med");
+  });
+
   test("never-vacuumed tables -> low finding", () => {
     const a = base();
     a.sql.neverVacuumed = [
@@ -4799,6 +4830,67 @@ describe("restart history from the server log", () => {
     expect(f?.evidence).toContain("2026-12-04 01:00:00");
   });
 
+  // work-pg-analyser#62: a crash line whose start is not in the scanned text.
+  const unseenCrash = (over: Record<string, unknown> = {}) =>
+    ev({
+      at: "2026-12-03 05:48:31",
+      stopAt: null,
+      stopMode: null,
+      shutdownCheckpoint: "none",
+      startup: null,
+      verdict: "crash_start_unseen",
+      crash: {
+        at: "2026-12-03 05:48:31",
+        process: "server process",
+        signal: 9,
+        signalName: "Killed",
+        exitCode: null,
+        kind: "backend",
+        command: null,
+      },
+      ...over,
+    });
+
+  test("a crash with no restart line after it is a finding that says what the text does not show", () => {
+    const a = base();
+    a.sql.restartLog = { total: 1, restarts: [unseenCrash()] };
+    const f = deriveFindings(a).find((x) => x.heuristicId === "restart_crash_recovery");
+    expect(f?.severity).toBe("med");
+    expect(f?.title).toContain("1 child-process crash with no restart line after it");
+    expect(f?.title).not.toContain("ran crash recovery");
+    expect(f?.evidence).toContain("signal 9 (Killed) in a backend");
+    expect(f?.evidence).toContain(
+      "whether the server restarted or ran crash recovery is not shown",
+    );
+    // not a clean-restart positive either
+    expect(derivePositives(a).some((p) => p.title.includes("clean shutdown"))).toBe(false);
+  });
+
+  test("an unseen-start crash next to a crash-recovery start extends the same card", () => {
+    const a = base();
+    a.sql.restartLog = {
+      total: 2,
+      restarts: [
+        ev({ stopAt: null, stopMode: null, shutdownCheckpoint: "none", verdict: "crash" }),
+        unseenCrash(),
+      ],
+    };
+    const cards = deriveFindings(a).filter((x) => x.heuristicId === "restart_crash_recovery");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.title).toContain("ran crash recovery 1 time");
+    expect(cards[0]?.title).toContain("plus 1 child-process crash with no restart line after it");
+    expect(cards[0]?.evidence).toContain("2024-09-28 22:21:00");
+    expect(cards[0]?.evidence).toContain("2026-12-03 05:48:31");
+  });
+
+  test("a restart summary with a null startup (crash start not seen) parses; older values still do", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    raw.sql.restartLog = { total: 2, restarts: [unseenCrash(), ev({ verdict: "crash" })] };
+    const parsed = AnalysisSchema.parse(raw);
+    expect(parsed.sql.restartLog?.restarts[0]?.startup).toBeNull();
+    expect(parsed.sql.restartLog?.restarts[1]?.startup).toBe("recovery");
+  });
+
   test("a restart summary from before crash attribution (no crash field) parses", () => {
     const raw = JSON.parse(JSON.stringify(base()));
     raw.sql.restartLog = {
@@ -6155,5 +6247,100 @@ describe("RPC functions that raise SQLSTATE 40001 (work-pg-analyser#66)", () => 
 
   test("an empty plane produces nothing", () => {
     expect(find(base())).toBeUndefined();
+  });
+});
+
+// work-pg-analyser#50: seq_scan_heavy, toast_cache_cold and stale_table_stats
+// read table counters like unused_index / cache_hit_low / autovacuum_overdue,
+// so they carry the same short-window caveat; the first two are also capped
+// at low. stale_table_stats is always low and reports the reset itself, so it
+// gets the caveat text only.
+describe("table-counter findings on a short stats window (work-pg-analyser#50)", () => {
+  const CAVEAT = "Low confidence: counters have only accumulated for";
+  const bigSeqScan = [
+    {
+      schema: "public",
+      table: "public.events",
+      seq_scan: 500,
+      seq_tup_read: 500 * 3_000_000,
+      idx_scan: 10,
+      live_rows: 3_000_000,
+    },
+  ];
+  const coldToast = [
+    { schema: "public", table: "public.embeddings", toast_blks_read: 900000, toast_hit_pct: 11.5 },
+  ];
+  const staleTable = [
+    {
+      schema: "public",
+      table: "public.ledger",
+      total_size: "184 MB",
+      total_bytes: 192_856_064,
+      live_rows: 0,
+      dead_rows: 345,
+      est_rows: 334_480,
+      maintained: false,
+    },
+  ];
+  const withWindow = (window: string | null, fill: (a: Analysis) => void): Analysis => {
+    const a = base();
+    a.sql.tableStatsResetAge = window;
+    fill(a);
+    return a;
+  };
+  const card = (a: Analysis, id: string) => deriveFindings(a).find((f) => f.heuristicId === id);
+
+  test("seq_scan_heavy: a table-counter window under 7 days adds the caveat and caps med at low", () => {
+    const seq = (a: Analysis) => {
+      a.sql.seqScanHeavy = bigSeqScan;
+    };
+    const short = card(withWindow("12:00:00", seq), "seq_scan_heavy");
+    expect(short?.severity).toBe("low");
+    expect(short?.evidence).toContain(`${CAVEAT} ~12h`);
+    expect(short?.evidence).toContain("public.events");
+    const long = card(withWindow("30 days", seq), "seq_scan_heavy");
+    expect(long?.severity).toBe("med");
+    expect(long?.evidence).not.toContain("Low confidence");
+    // No known window: unchanged (the card cannot say the window is short).
+    expect(card(withWindow(null, seq), "seq_scan_heavy")?.severity).toBe("med");
+  });
+
+  test("seq_scan_heavy: an undatable table window (stats_reset unset) falls back to the statement age and says so", () => {
+    const a = withWindow(null, (x) => {
+      x.sql.seqScanHeavy = bigSeqScan;
+      x.sql.statsResetAge = "06:00:00";
+    });
+    const f = card(a, "seq_scan_heavy");
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("pg_stat_database.stats_reset is unset");
+  });
+
+  test("toast_cache_cold: a short table-counter window adds the caveat and caps med at low", () => {
+    const toast = (a: Analysis) => {
+      a.sql.tableIoStats = coldToast;
+    };
+    const short = card(withWindow("12:00:00", toast), "toast_cache_cold");
+    expect(short?.severity).toBe("low");
+    expect(short?.evidence).toContain(`${CAVEAT} ~12h`);
+    expect(short?.evidence).toContain("MB read from its TOAST relation");
+    const long = card(withWindow("30 days", toast), "toast_cache_cold");
+    expect(long?.severity).toBe("med");
+    expect(long?.evidence).not.toContain("Low confidence");
+  });
+
+  test("stale_table_stats: still fires on a short window, stays low, and carries the caveat text", () => {
+    const stale = (a: Analysis) => {
+      a.sql.biggestTables = staleTable;
+    };
+    const short = card(withWindow("12:00:00", stale), "stale_table_stats");
+    expect(short).toBeDefined();
+    expect(short?.severity).toBe("low");
+    expect(short?.evidence).toContain(`${CAVEAT} ~12h`);
+    // The reset signature itself is kept, not hidden by the caveat.
+    expect(short?.evidence).toContain("no vacuum or analyze on record");
+    expect(short?.title).toContain("1 table shows 0 live rows");
+    const long = card(withWindow("30 days", stale), "stale_table_stats");
+    expect(long?.severity).toBe("low");
+    expect(long?.evidence).not.toContain("Low confidence");
   });
 });

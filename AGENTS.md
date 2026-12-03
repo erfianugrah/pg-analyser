@@ -628,7 +628,14 @@ src/
   restartlog.ts  Pure server-log restart classifier (2026-10-01) ->
                  analysis.sql.restartLog. Pairs each startup line with the stop
                  before it (30 min) and classifies: clean / clean_stop_unseen /
-                 stop_cut_off_clean_start / stop_cut_off_recovered / crash.
+                 stop_cut_off_clean_start / stop_cut_off_recovered / crash /
+                 crash_start_unseen (a postmaster child-crash line with no
+                 start line after it in the text: `startup` null, `at` = the
+                 crash line; work-pg-analyser#62). Startup lines are grouped
+                 into one restart only within 2 min AND with no crash line
+                 between them AND no repeated line kind, so crash loops
+                 seconds apart stay separate restarts; the restart_crash_
+                 recovery card text lives in restartlog.ts (crashRecoveryCard).
                  Sorts by timestamp; converts a numeric log offset ("+08") to
                  UTC. Timestamps + enums only, newest 20 kept, plus the UTC
                  coverage of every matched line as contiguous segments (a gap
@@ -842,9 +849,15 @@ matter, and the Postgres source of the versions named):
   than autovacuum_freeze_max_age (PG15: minus Min(freeze_min_age, max_age/2)),
   far short of the wrap limit; the wrap warning ("must be vacuumed within N
   transactions" / "before N more MultiXactIds") starts 40M before the limit
-  on PG14-18 and 100M on PG19 (work-pg-analyser#60). freezelog.ts reads both
-  wordings, the multixact variants and csvlog; the cutoff warning alone is MED
-  unless the measured remaining of the same kind is at freezeWarnRemaining.
+  on PG14-18 (varsup.c xidWarnLimit, multixact.c multiWarnLimit) and 100M on
+  PG19 (REL_19_STABLE; read 2026-12-03). `wrapWarnRemaining(versionNum)` in
+  freezelog.ts returns that distance (`freezeWarnRemaining` 40M,
+  `freezeWarnRemainingPg19` 100M; unknown version gets 40M) and
+  `serverVersionNum(a)` reads the major from the pgSettings `server_version`;
+  txid_wraparound, multixact_wraparound and wraparound_log_warning all grade
+  "Postgres is warning" through it. freezelog.ts reads both wordings, the
+  multixact variants and csvlog; the cutoff warning alone is MED unless the
+  measured remaining of the same kind is inside that distance.
 - **Collation version drift** (collation.ts): a NULL recorded version means
   "not tracked" (Debian template0; PG17's 'default' pseudo-collation, oid 100,
   always NULL), so the planes require recorded IS NOT NULL. Indexes on the
@@ -1123,8 +1136,11 @@ Grafana trends spanning two compute changes and a ~93% data drop):
   depletion two months earlier, at 99% now, was med. Paging with nothing in
   the last 14d is a dated low; a healed EBS dip outside it is low.
 - **A finding that carries the short-stats-window caveat is capped at low**
-  (cache_hit_low, autovacuum_overdue, counter-derived advisor lints) - a card
-  saying "Low confidence ... re-check before acting" was med.
+  (cache_hit_low, autovacuum_overdue, seq_scan_heavy, toast_cache_cold,
+  counter-derived advisor lints) - a card saying "Low confidence ... re-check
+  before acting" was med. stale_table_stats carries the caveat text but is not
+  capped: it is always low and reports the stats reset itself
+  (work-pg-analyser#50, 2026-12-03).
 - **max_connections is often a platform default** (480 on 4XL, per the
   compute-and-disk docs), so work_mem_blast grades on the observed peak
   (client backends, or the "DB connections" trend peak) and keeps the

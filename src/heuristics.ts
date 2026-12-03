@@ -104,13 +104,19 @@ export const THRESHOLDS = {
   txidHighPct: 40,
   /** Transaction-ID wraparound constants (Postgres routine-vacuuming docs).
    * XID_CEILING = 2^31 - 1_000_000: the operator runbook's "remaining"
-   * denominator. Postgres starts logging warnings at freezeWarnRemaining and
-   * refuses writes at freezeStopRemaining. freezeBlockedAge is the operator
-   * threshold at which a freeze is provably blocked. xminHolderAge gates the
-   * holder finding (a quarter of the blocked threshold, tunable). All in XIDs. */
+   * denominator. Postgres starts logging the wrap warning 40M before the wrap
+   * limit on PG14-18 (freezeWarnRemaining; varsup.c xidWarnLimit and
+   * multixact.c multiWarnLimit) and 100M before it on PG19
+   * (freezeWarnRemainingPg19); wrapWarnRemaining() in freezelog.ts picks by
+   * server version, and every grade that means "Postgres is warning" uses it.
+   * Postgres refuses writes at freezeStopRemaining. freezeBlockedAge is the
+   * operator threshold at which a freeze is provably blocked. xminHolderAge
+   * gates the holder finding (a quarter of the blocked threshold, tunable).
+   * All in XIDs. */
   XID_CEILING: 2 ** 31 - 1_000_000,
   freezeBlockedAge: 200_000_000,
   freezeWarnRemaining: 40_000_000,
+  freezeWarnRemainingPg19: 100_000_000,
   freezeStopRemaining: 3_000_000,
   xminHolderAge: 50_000_000,
   freezeProjectionDays: 90,

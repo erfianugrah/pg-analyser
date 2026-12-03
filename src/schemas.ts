@@ -841,13 +841,17 @@ export const Analysis = z.object({
             stopMode: z.enum(["fast", "smart", "immediate"]).nullable(),
             shutdownCheckpoint: z.enum(["none", "started", "completed"]),
             shutDownLogged: z.boolean(),
-            startup: z.enum(["clean", "recovery"]),
+            // null: a crash line with no start line after it in the scanned
+            // text (verdict crash_start_unseen); older analysis.json always
+            // carried a value.
+            startup: z.enum(["clean", "recovery"]).nullable(),
             verdict: z.enum([
               "clean",
               "clean_stop_unseen",
               "stop_cut_off_clean_start",
               "stop_cut_off_recovered",
               "crash",
+              "crash_start_unseen",
             ]),
             // The child-exit line the postmaster logged just before this start
             // (restartlog.ts CrashCause); absent on older analysis.json.

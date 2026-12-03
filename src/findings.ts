@@ -5,7 +5,7 @@ import { configStateFindings } from "./configstate.ts";
 import { corruptionLogFindings } from "./corruptionlog.ts";
 import { dataApiFindings } from "./dataapi.ts";
 import { diskThroughputFinding } from "./diskthroughput.ts";
-import { freezeLogFinding } from "./freezelog.ts";
+import { freezeLogFinding, serverVersionNum, wrapWarnRemaining } from "./freezelog.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
 import { clientCacheNote, clientWriteFinding } from "./iostats.ts";
 import { lintFix } from "./lints.ts";
@@ -24,7 +24,7 @@ import {
 } from "./maintsignals.ts";
 import { minorsBehind } from "./pgversions.ts";
 import { replicaFindings } from "./replicas.ts";
-import { crashAttribution } from "./restartlog.ts";
+import { crashRecoveryCard } from "./restartlog.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
 import { rpcSerializationFinding } from "./rpcretry.ts";
@@ -664,17 +664,12 @@ export function restartLogFindings(a: Analysis): Finding[] {
     });
   }
   const crash = rl.restarts.filter((r) => r.verdict === "crash");
-  if (crash.length) {
+  const unseen = rl.restarts.filter((r) => r.verdict === "crash_start_unseen");
+  if (crash.length || unseen.length) {
     out.push({
       severity: "med",
       category: "Capacity",
-      title: `Postgres ran crash recovery ${plural(crash.length, "time")} with no shutdown request before it in the scanned log`,
-      evidence: `Starts at ${crash
-        .slice(-5)
-        .map((r) => r.at)
-        .join(
-          ", ",
-        )} logged 'not properly shut down' / 'was interrupted' with no shutdown request in the preceding 30 minutes of the scanned text. Either the server process died (a backend crash, the OOM killer) or the stop was logged in a file older than the scan.${crashAttribution(crash)}${resetNote}${scanned}`,
+      ...crashRecoveryCard(crash, unseen, `${resetNote}${scanned}`),
       anchor: "#infra",
       ...meta("restart_crash_recovery"),
     });
@@ -1737,11 +1732,18 @@ export function deriveFindings(a: Analysis): Finding[] {
       })
       .join("; ");
     out.push({
-      severity: heavy ? "med" : "low",
+      // A short stats window caps a counter finding at low (seq_scan is a
+      // pg_stat_user_tables counter).
+      severity: heavy && !winCaveat ? "med" : "low",
       category: "Performance",
       title: `${countCapped(seqScanRows.length, seqScan)} ${seqScan === 1 ? "table" : "tables"} sequential-scan heavy (missing index?)`,
       anchor: "#seqscan",
-      evidence: `${evidence}${seqScanRows.length > 5 ? `; +${seqScanRows.length - 5} more in the drill-down` : ""}.`,
+      evidence: [
+        winCaveat,
+        `${evidence}${seqScanRows.length > 5 ? `; +${seqScanRows.length - 5} more in the drill-down` : ""}.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
       ...meta("seq_scan_heavy"),
     });
   }
@@ -2241,7 +2243,7 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Rank on absolute transactions remaining (XID_CEILING - max_age), not percentage.
   // Fire when maxAge >= freezeBlockedAge (200M XIDs consumed). Escalate
   // when remaining drops to the Postgres escalation points:
-  // - freezeWarnRemaining (40M): Postgres logs warnings
+  // - wrapWarnRemaining (40M on PG14-18, 100M on PG19): Postgres logs warnings
   // - freezeStopRemaining (3M): Postgres starts refusing writes (database is read-only)
   // Also consider database-level freeze age (pg_database.datfrozenxid), which can
   // block per-table vacuums: the whole database's freeze is as old as the catalog.
@@ -2303,7 +2305,7 @@ export function deriveFindings(a: Analysis): Finding[] {
   ];
   if (hasRemaining && maxAge >= THRESHOLDS.freezeBlockedAge) {
     const isStopping = remaining <= THRESHOLDS.freezeStopRemaining;
-    const isWarning = remaining <= THRESHOLDS.freezeWarnRemaining;
+    const isWarning = remaining <= wrapWarnRemaining(serverVersionNum(a));
     // Find the best remaining value (prefer explicit column over computed)
     const explicit = Math.min(
       ...a.sql.txidWraparound.map((r) => getRemaining(r)).filter((r) => r !== null),
@@ -2369,7 +2371,7 @@ export function deriveFindings(a: Analysis): Finding[] {
       THRESHOLDS.XID_CEILING - maxMxidAgeVal,
     );
     const isMxidStopping = mxidRemaining <= THRESHOLDS.freezeStopRemaining;
-    const isMxidWarning = mxidRemaining <= THRESHOLDS.freezeWarnRemaining;
+    const isMxidWarning = mxidRemaining <= wrapWarnRemaining(serverVersionNum(a));
     const text = isMxidStopping
       ? "Multixact-ID assignment is refused; database is read-only"
       : isMxidWarning
@@ -2691,11 +2693,18 @@ export function deriveFindings(a: Analysis): Finding[] {
     const r = coldToast[0];
     const mb = Math.round((num(r.toast_blks_read) * 8) / 1024);
     out.push({
-      severity: "med",
+      // A short stats window caps a counter finding at low (pg_statio_user_tables
+      // counters, and a cold cache right after a restart reads like this).
+      severity: winCaveat ? "low" : "med",
       category: "Performance",
       title: `${String(r.table)} is I/O-bound de-toasting (TOAST cache hit ${num(r.toast_hit_pct)}%)`,
       anchor: "#tableio",
-      evidence: `~${mb.toLocaleString()} MB read from its TOAST relation off disk since stats reset - the out-of-line column can't stay cached, so each scan re-fetches it.`,
+      evidence: [
+        winCaveat,
+        `~${mb.toLocaleString()} MB read from its TOAST relation off disk since stats reset - the out-of-line column can't stay cached, so each scan re-fetches it.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
       ...meta("toast_cache_cold"),
     });
   }
@@ -2760,11 +2769,15 @@ export function deriveFindings(a: Analysis): Finding[] {
     const worst = staleTables[0] as SqlRow;
     const liveLabel = staleTables.every((r) => num(r.live_rows) === 0) ? "0" : "near-zero";
     out.push({
+      // Always low, so a short window has nothing to cap: this finding reports
+      // the stats reset itself, and a short window is its normal case. Only
+      // the caveat text is added (the window may also be why a table has no
+      // vacuum or analyze on record yet).
       severity: "low",
       category: "Performance",
       title: `Table statistics look stale (${staleTables.length} ${staleTables.length === 1 ? "table shows" : "tables show"} ${liveLabel} live rows but ${staleTables.length === 1 ? "holds" : "hold"} data)`,
       anchor: "#tables",
-      evidence: `Largest: ${String(worst.table)} at ${String(worst.total_size)} with ${num(worst.live_rows).toLocaleString()} reported live rows${worst.dead_rows != null ? ` and ${num(worst.dead_rows).toLocaleString()} dead` : ""}, no vacuum or analyze on record${worst.est_rows != null ? `, while the catalog estimate (pg_class.reltuples) is ${num(worst.est_rows) < 0 ? "unknown (never vacuumed or analyzed)" : num(worst.est_rows).toLocaleString()}` : ""} - the signature of pg_stat counters that were reset (or never populated) with no vacuum or analyze since to re-count them${statsWindowDays(a) != null ? ` (cumulative statistics started ${statsWindowDays(a)?.toFixed(1)} days ago)` : ""}. Whether the table is also genuinely empty cannot be told from counters - ANALYZE it.`,
+      evidence: `${winCaveat ? `${winCaveat} ` : ""}Largest: ${String(worst.table)} at ${String(worst.total_size)} with ${num(worst.live_rows).toLocaleString()} reported live rows${worst.dead_rows != null ? ` and ${num(worst.dead_rows).toLocaleString()} dead` : ""}, no vacuum or analyze on record${worst.est_rows != null ? `, while the catalog estimate (pg_class.reltuples) is ${num(worst.est_rows) < 0 ? "unknown (never vacuumed or analyzed)" : num(worst.est_rows).toLocaleString()}` : ""} - the signature of pg_stat counters that were reset (or never populated) with no vacuum or analyze since to re-count them${statsWindowDays(a) != null ? ` (cumulative statistics started ${statsWindowDays(a)?.toFixed(1)} days ago)` : ""}. Whether the table is also genuinely empty cannot be told from counters - ANALYZE it.`,
       ...meta("stale_table_stats"),
     });
   }

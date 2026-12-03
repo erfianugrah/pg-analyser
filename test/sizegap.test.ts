@@ -227,6 +227,29 @@ describe("sizeGapFinding: title is the signal, evidence names what applies", () 
     );
   });
 
+  test("a crash line with no restart line after it is named, not counted as a recovery", () => {
+    const restartLog = {
+      total: 1,
+      restarts: [
+        {
+          at: "2026-12-02 09:59:00",
+          stopAt: null,
+          stopMode: null,
+          shutdownCheckpoint: "none",
+          shutDownLogged: false,
+          startup: null,
+          verdict: "crash_start_unseen",
+        },
+      ],
+      coverage: { from: "2026-11-01 00:00:00", to: "2026-12-02 10:00:00" },
+    };
+    const ev = sizeGapFinding(fx({ sizeGap: [big], restartLog }))?.evidence ?? "";
+    expect(ev).toContain("No restart in the scanned server log");
+    expect(ev).toContain("ran crash recovery.");
+    expect(ev).toContain("1 child-process crash with no restart line after it");
+    expect(ev).toContain("latest 2026-12-02 09:59:00");
+  });
+
   test("restart log with only clean restarts: asserts none, scoped to the scanned span", () => {
     const restartLog = {
       total: 1,

@@ -30,6 +30,15 @@
  * a backend, a walsender (pg_receivewal), an autovacuum worker, a parallel
  * worker and the checkpointer (stderr), plus one csvlog record.
  *
+ * A crash line is paired with the start that follows it (CRASH_PAIR_WINDOW_S).
+ * One with no start after it in the scanned text (the text ends right after
+ * the crash, or the start is in a file that was not read) is still reported,
+ * as its own `crash_start_unseen` restart carrying the cause and no startup
+ * fields, so a crash is never dropped for want of its restart line
+ * (work-pg-analyser#62). Starts are split into separate restarts by a crash
+ * line between them or by a repeated startup line, not only by distance:
+ * crash loops restart within seconds (work-pg-analyser#62).
+ *
  * Format-agnostic like locklog.ts: the regexes match embedded message text, so
  * csvlog and stderr both parse. PRIVACY: only timestamps and enums are kept;
  * from the reported statement text only the first word survives, and only when
@@ -47,7 +56,11 @@ export type RestartVerdict =
   /** A shutdown request, then a start that ran crash recovery. */
   | "stop_cut_off_recovered"
   /** Crash recovery with no shutdown request before it. */
-  | "crash";
+  | "crash"
+  /** The postmaster logged a child process crash and the scanned text has no
+   * startup line after it (the text ends, or the start is in a file that was
+   * not read). `at` is the crash line's time; `startup` is null. */
+  | "crash_start_unseen";
 
 /** What the postmaster logged about the child process that died just before a restart. */
 export type CrashCause = {
@@ -70,13 +83,15 @@ export type CrashCause = {
 };
 
 export type RestartEvent = {
-  /** Startup time, "YYYY-MM-DD HH:MM:SS" as logged (server timezone). */
+  /** Startup time, "YYYY-MM-DD HH:MM:SS" as logged (server timezone); for
+   * `crash_start_unseen`, the time of the crash line. */
   at: string;
   stopAt: string | null;
   stopMode: "fast" | "smart" | "immediate" | null;
   shutdownCheckpoint: "none" | "started" | "completed";
   shutDownLogged: boolean;
-  startup: "clean" | "recovery";
+  /** How the start ran; null when no start line was seen (`crash_start_unseen`). */
+  startup: "clean" | "recovery" | null;
   verdict: RestartVerdict;
   /** The crash line paired with this start (within CRASH_PAIR_WINDOW_S before
    * it); absent when the log shows none in the scanned text. */
@@ -108,7 +123,8 @@ const SEGMENT_GAP_S = 6 * 3600;
 const MAX_SEGMENTS = 8;
 /** A stop request this long before a startup still pairs with it. */
 const STOP_PAIR_WINDOW_S = 30 * 60;
-/** Startup lines this close together belong to one startup. */
+/** Startup lines this close together can belong to one startup, unless a crash
+ * line sits between them or a line repeats (see parseRestartLog). */
 const STARTUP_GROUP_S = 120;
 /** A crash line this long before a start belongs to it. The real gap was 6 ms
  * to 1 s (reinitialisation is immediate); the window only has to cover a slow
@@ -126,8 +142,11 @@ const RE_CKPT_START = /checkpoint starting: shutdown/;
 const RE_CKPT_DONE = /checkpoint complete:/;
 const RE_SHUT_DOWN = /database system is shut down/;
 const RE_START_CLEAN = /database system was shut down at/;
-const RE_START_RECOVERY =
-  /database system shutdown was interrupted|database system was interrupted|database system was not properly shut down/;
+// A recovery startup logs "was interrupted" (or "shutdown was interrupted")
+// and then "was not properly shut down", once each.
+const RE_START_INTERRUPTED =
+  /database system shutdown was interrupted|database system was interrupted/;
+const RE_START_IMPROPER = /database system was not properly shut down/;
 // A child's exit, from LogChildExit. The name is "<words> process" or
 // `background worker "<name>"`; the preceding character keeps the lazy name from
 // starting inside a log prefix ("UTC [1] LOG:  server process ..." starts at
@@ -192,10 +211,12 @@ const UTILITY_KEYWORDS = new Set([
   "CALL",
 ]);
 
+type StartKind = "start_clean" | "start_interrupted" | "start_improper";
+
 type Ev =
   | { kind: "stop"; t: number; ts: string; mode: "fast" | "smart" | "immediate" }
   | {
-      kind: "ckpt_start" | "ckpt_done" | "shut_down" | "start_clean" | "start_recovery";
+      kind: "ckpt_start" | "ckpt_done" | "shut_down" | StartKind;
       t: number;
       ts: string;
     };
@@ -239,17 +260,15 @@ export function parseRestartLog(text: string): RestartSummary | null {
   const evs: Ev[] = [];
   const crashes: ChildExit[] = [];
   let lastExit: ChildExit | null = null;
-  let minT = Number.POSITIVE_INFINITY;
-  let maxT = Number.NEGATIVE_INFINITY;
   for (const raw of text.split("\n")) {
     const m = RE_TS.exec(raw);
     if (!m) continue;
     const t = tOf(m[1]!, m[2]!, m[3]);
     if (t == null) continue;
     const ts = utc(t);
-    const before = evs.length;
-    // Crash attribution lines are not stop/start events: they do not count
-    // toward coverage and do not make a summary on their own.
+    // Crash attribution lines are not stop/start events: they count toward
+    // coverage only when no start claims them (they are then restarts of
+    // their own, below).
     // Cheap substring guards first: the tail path feeds this up to 20 MB of
     // arbitrary log lines, and the lazy name pattern is the costly part.
     const exit = raw.includes("(PID ") ? RE_CHILD_EXIT.exec(raw) : null;
@@ -294,27 +313,12 @@ export function parseRestartLog(text: string): RestartSummary | null {
     else if (RE_CKPT_DONE.test(raw)) evs.push({ kind: "ckpt_done", t, ts });
     else if (RE_SHUT_DOWN.test(raw)) evs.push({ kind: "shut_down", t, ts });
     else if (RE_START_CLEAN.test(raw)) evs.push({ kind: "start_clean", t, ts });
-    else if (RE_START_RECOVERY.test(raw)) evs.push({ kind: "start_recovery", t, ts });
-    if (evs.length > before) {
-      minT = Math.min(minT, t);
-      maxT = Math.max(maxT, t);
-    }
+    else if (RE_START_INTERRUPTED.test(raw)) evs.push({ kind: "start_interrupted", t, ts });
+    else if (RE_START_IMPROPER.test(raw)) evs.push({ kind: "start_improper", t, ts });
   }
-  if (evs.length === 0) return null;
+  if (evs.length === 0 && crashes.length === 0) return null;
   // collect.ts joins file tails newest-first; restore time order.
   evs.sort((a, b) => a.t - b.t);
-  const segs: Array<{ from: number; to: number }> = [];
-  for (const e of evs) {
-    const last = segs[segs.length - 1];
-    if (last && e.t - last.to <= SEGMENT_GAP_S) last.to = e.t;
-    else segs.push({ from: e.t, to: e.t });
-  }
-  const coverage = {
-    from: utc(minT),
-    to: utc(maxT),
-    lines: evs.length,
-    segments: segs.slice(-MAX_SEGMENTS).map((s) => ({ from: utc(s.from), to: utc(s.to) })),
-  };
 
   type Stop = {
     t: number;
@@ -325,9 +329,12 @@ export function parseRestartLog(text: string): RestartSummary | null {
   };
   let stop: Stop | null = null;
   const out: RestartEvent[] = [];
-  let open: { ev: RestartEvent; t: number } | null = null;
+  // The restart a run of startup lines belongs to: when its first line came,
+  // when its latest did, and which startup lines it has already seen.
+  let open: { ev: RestartEvent; t: number; last: number; kinds: Set<StartKind> } | null = null;
   crashes.sort((a, b) => a.t - b.t);
   const usedCrash = new Set<ChildExit>();
+  const startT = new Map<RestartEvent, number>();
 
   for (const e of evs) {
     if (e.kind === "stop") {
@@ -341,13 +348,26 @@ export function parseRestartLog(text: string): RestartSummary | null {
     } else if (e.kind === "shut_down") {
       if (stop) stop.shutDown = true;
     } else {
-      const recovery = e.kind === "start_recovery";
-      if (open && e.t - open.t <= STARTUP_GROUP_S) {
+      const recovery = e.kind !== "start_clean";
+      // Another line of the same startup, unless the postmaster logged a crash
+      // after the previous start line (a new reinitialisation cycle) or this
+      // kind of line was already seen in the group (one startup logs each of
+      // them once). A crash loop restarts within seconds, so distance alone
+      // cannot tell two startups apart.
+      const g = open;
+      const sameStartup =
+        g != null &&
+        e.t - g.t <= STARTUP_GROUP_S &&
+        !g.kinds.has(e.kind) &&
+        !crashes.some((c) => c.t > g.last && c.t <= e.t);
+      if (g && sameStartup) {
         // A second startup line of the same startup; recovery wins.
-        if (recovery && open.ev.startup === "clean") {
-          open.ev.startup = "recovery";
-          open.ev.verdict = open.ev.stopMode ? "stop_cut_off_recovered" : "crash";
+        if (recovery && g.ev.startup === "clean") {
+          g.ev.startup = "recovery";
+          g.ev.verdict = g.ev.stopMode ? "stop_cut_off_recovered" : "crash";
         }
+        g.kinds.add(e.kind);
+        g.last = e.t;
         continue;
       }
       const paired = stop && e.t - stop.t <= STOP_PAIR_WINDOW_S ? stop : null;
@@ -380,10 +400,45 @@ export function parseRestartLog(text: string): RestartSummary | null {
         for (const c of near) usedCrash.add(c);
       }
       out.push(ev);
-      open = { ev, t: e.t };
+      startT.set(ev, e.t);
+      open = { ev, t: e.t, last: e.t, kinds: new Set([e.kind]) };
       stop = null;
     }
   }
+  // A crash no start claimed is a restart whose start line was not seen. Its
+  // time is the crash line's; startup and stop fields are unknown.
+  const unseen = crashes.filter((c) => !usedCrash.has(c));
+  for (const c of unseen) {
+    const ev: RestartEvent = {
+      at: c.ts,
+      stopAt: null,
+      stopMode: null,
+      shutdownCheckpoint: "none",
+      shutDownLogged: false,
+      startup: null,
+      verdict: "crash_start_unseen",
+      crash: { at: c.ts, ...c.cause },
+    };
+    out.push(ev);
+    startT.set(ev, c.t);
+  }
+  if (unseen.length) out.sort((a, b) => (startT.get(a) ?? 0) - (startT.get(b) ?? 0));
+
+  // Coverage rests on the matched lines that became part of the result: every
+  // stop/start line, plus the crash lines no start claimed.
+  const times = [...evs.map((e) => e.t), ...unseen.map((c) => c.t)].sort((a, b) => a - b);
+  const segs: Array<{ from: number; to: number }> = [];
+  for (const t of times) {
+    const last = segs[segs.length - 1];
+    if (last && t - last.to <= SEGMENT_GAP_S) last.to = t;
+    else segs.push({ from: t, to: t });
+  }
+  const coverage = {
+    from: utc(times[0] as number),
+    to: utc(times[times.length - 1] as number),
+    lines: times.length,
+    segments: segs.slice(-MAX_SEGMENTS).map((sg) => ({ from: utc(sg.from), to: utc(sg.to) })),
+  };
   return { total: out.length, restarts: out.slice(-MAX_RESTARTS), coverage };
 }
 
@@ -408,6 +463,13 @@ function whoText(kind: string): string {
 export function crashAttribution(restarts: RestartEvent[]): string {
   const attributed = restarts.filter((r) => r.crash);
   if (attributed.length === 0) return "";
+  const { items, notes } = crashDetail(attributed);
+  return ` The postmaster also logged the process that died before ${attributed.length === 1 ? "this start" : `${attributed.length} of these starts`}: ${items.join("; ")}. ${COMMAND_NOTE} ${notes.join(" ")}`.trimEnd();
+}
+
+/** The process, signal or exit code and command of each crash, plus the notes
+ * the signal or exit code calls for. */
+function crashDetail(attributed: RestartEvent[]): { items: string[]; notes: string[] } {
   const items = attributed.slice(-MAX_ATTRIBUTED).map((r) => {
     const c = r.crash as CrashCause;
     const how =
@@ -426,5 +488,50 @@ export function crashAttribution(restarts: RestartEvent[]): string {
     notes.push(
       "Exit code 2 is what a child's SIGQUIT handler returns (postgres.c quickdie, interrupt.c SignalHandlerForCrashExit), so something sent that process SIGQUIT.",
     );
-  return ` The postmaster also logged the process that died before ${attributed.length === 1 ? "this start" : `${attributed.length} of these starts`}: ${items.join("; ")}. The command is the first word of the process's last reported statement text (an idle backend reports its previous one, and a multi-statement query string is reported whole), kept only when it is a utility or replication command; walsender and autovacuum worker are both logged as 'server process' and told apart by that text. ${notes.join(" ")}`.trimEnd();
+  return { items, notes };
+}
+
+const COMMAND_NOTE =
+  "The command is the first word of the process's last reported statement text (an idle backend reports its previous one, and a multi-statement query string is reported whole), kept only when it is a utility or replication command; walsender and autovacuum worker are both logged as 'server process' and told apart by that text.";
+
+/**
+ * Evidence sentence for crash lines whose restart is not in the scanned text
+ * (verdict crash_start_unseen). It states what the line shows and what the
+ * text does not: whether the server restarted or ran crash recovery.
+ */
+export function unseenCrashEvidence(unseen: RestartEvent[]): string {
+  if (unseen.length === 0) return "";
+  const { items, notes } = crashDetail(unseen);
+  return ` The postmaster logged the process that died, with no 'database system was interrupted' or 'not properly shut down' line after it in the scanned text (the text ends there, or the start is in a file the scan did not read, such as a compressed rotation), so whether the server restarted or ran crash recovery is not shown here: ${items.join("; ")}. ${COMMAND_NOTE} ${notes.join(" ")}`.trimEnd();
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Title and evidence for restart_crash_recovery. `crash` are starts that ran
+ * crash recovery with no shutdown request before them, `unseen` crash lines
+ * whose start is not in the text; `tail` (a stats-reset note and the scanned
+ * span) is appended by the caller.
+ */
+export function crashRecoveryCard(
+  crash: RestartEvent[],
+  unseen: RestartEvent[],
+  tail: string,
+): { title: string; evidence: string } {
+  const unseenTitle = `${plural(unseen.length, "child-process crash", "child-process crashes")} with no restart line after ${unseen.length === 1 ? "it" : "them"}`;
+  const title = crash.length
+    ? `Postgres ran crash recovery ${plural(crash.length, "time", "times")} with no shutdown request before it in the scanned log${unseen.length ? `, plus ${unseenTitle}` : ""}`
+    : `The postmaster logged ${unseenTitle} in the scanned log`;
+  const seen = crash.length
+    ? `Starts at ${crash
+        .slice(-5)
+        .map((r) => r.at)
+        .join(
+          ", ",
+        )} logged 'not properly shut down' / 'was interrupted' with no shutdown request in the preceding 30 minutes of the scanned text. Either the server process died (a backend crash, the OOM killer) or the stop was logged in a file older than the scan.${crashAttribution(crash)}`
+    : "";
+  return {
+    title,
+    evidence: `${seen}${unseenCrashEvidence(unseen)}${tail}`.trimStart(),
+  };
 }
