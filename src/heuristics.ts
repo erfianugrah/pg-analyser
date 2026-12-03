@@ -1306,6 +1306,41 @@ export const HEURISTICS: Record<string, Heuristic> = {
     ],
     reviewed: R,
   },
+  rpc_raises_serialization_failure: {
+    id: "rpc_raises_serialization_failure",
+    plane: "Connections",
+    sql: "-- is a loop running now? the rollback counter climbs by hundreds per second while it runs (read twice, a few seconds apart):\nSELECT xact_commit, xact_rollback FROM pg_stat_database WHERE datname = current_database();\n-- the request's backend (it alternates between active and idle in transaction; the client leaving does not end it):\nSELECT pid, state, now() - backend_start AS age, left(query, 120) AS query\nFROM pg_stat_activity WHERE usename = 'authenticator' AND query ILIKE '%<function name>%';\nSELECT pg_terminate_backend(<pid>);\n-- the fix, inside the function: a code PostgREST answers once (HTTP 409 here) instead of 40001:\nRAISE SQLSTATE 'PT409' USING message = 'try again', detail = '<what conflicted>';",
+    howToVerify:
+      "Call the function once: it answers at once with the new status (PT409 answers HTTP 409; P0001 answers 400) instead of hanging. Read pg_stat_database.xact_rollback twice a few seconds apart while it is called: it no longer climbs by hundreds per second. Re-run the report: the function is no longer listed.",
+    whyItMatters:
+      "PostgREST runs each request in a transaction that its database library (hasql-transaction 1.0.1.4, in the 12.2.12, 13.0.8 and 14.18 builds tested) re-runs whenever the server answers SQLSTATE 40001, with no attempt limit and no pause. That suits a genuine serialization conflict, which ends when the other transaction finishes. A function that raises 40001 itself conflicts with nothing, so the retry never ends: on local builds of 12.2.12, 13.0.8 and 14.18 the caller got no answer, and the loop outlived the client and the role's statement_timeout (the timer restarts with each attempt) until the backend was terminated or PostgREST stopped. The database pays for it. Every failed attempt writes about 957 bytes to the Postgres log (2.1 to 3.1 MB per second while it runs), and each loop holds a PostgREST pool connection, so a few looping calls whose clients left can exhaust the pool and make unrelated requests answer 504 PGRST003 (a pool of 2 in the test). If the function takes FOR SHARE or FOR KEY SHARE row locks that another transaction also holds, every attempt creates one MultiXactId (7,139 to 7,733 per second in the test, none for a lone caller), which moves the database toward autovacuum_multixact_freeze_max_age (400 million by default, about 0.6 days at that rate; computed, the limit itself was not run). PostgREST 16.0 removed the retry (pull request 4222): the same call answers HTTP 500 with code 40001 once.",
+    remediation:
+      "Raise a different SQLSTATE for a business 'try again': P0001 (what RAISE EXCEPTION uses by default, HTTP 400) or a custom PTxyz code, which PostgREST answers with HTTP status xyz (RAISE SQLSTATE 'PT409' USING message = '...' answers 409), or catch the condition and return a result. P0001, PT402 and PT409 (raised from a catch block) each answered once on PostgREST 12.2.12 to 16.6 in the test. Keep 40001 only for a genuine serialization conflict from SERIALIZABLE or REPEATABLE READ work, which is retried and ends when the conflict clears (from 16.0 it reaches the client as HTTP 500 code 40001 and the client retries). Upgrading PostgREST does not make a deliberate 40001 right: it turns the loop into an HTTP 500. A loop already running ends only when its backend is terminated (pg_terminate_backend) or PostgREST stops; the client leaving, or the role's statement_timeout, does not end it.",
+    docUrl: "https://docs.postgrest.org/en/stable/references/errors.html",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: PL/pgSQL errors and messages (RAISE, ERRCODE)",
+        url: `${PG}plpgsql-errors-and-messages.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: error codes (40001 serialization_failure)",
+        url: `${PG}errcodes-appendix.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgREST issue 3673: unbounded retry of 40001",
+        url: "https://github.com/PostgREST/postgrest/issues/3673",
+      },
+      {
+        tier: "mechanism",
+        label: "PostgREST v16.0 release notes (retry on 40001 removed)",
+        url: "https://github.com/PostgREST/postgrest/releases/tag/v16.0",
+      },
+    ],
+    reviewed: R,
+  },
   data_api_exposed_surface: {
     id: "data_api_exposed_surface",
     plane: "Config",

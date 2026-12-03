@@ -27,6 +27,7 @@ import { replicaFindings } from "./replicas.ts";
 import { crashAttribution } from "./restartlog.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
+import { rpcSerializationFinding } from "./rpcretry.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
 import { rewriteHeadroom, sizeGapFinding } from "./sizegap.ts";
 import { multixactSlruFinding } from "./slru.ts";
@@ -1830,6 +1831,10 @@ export function deriveFindings(a: Analysis): Finding[] {
   }
   out.push(...dataApiFindings(a));
   out.push(...roleSignalFindings(a));
+  // RPC functions that raise SQLSTATE 40001 (work-pg-analyser#66): PostgREST up to
+  // 14.x retries such a call without a bound (see rpcretry.ts).
+  const rpcRetry = rpcSerializationFinding(a);
+  if (rpcRetry) out.push(rpcRetry);
   // Top WAL-generating statement (write-amplification hotspot).
   const walTop = a.sql.topByWal[0];
   if (walTop && num(walTop.pct_wal) >= THRESHOLDS.walHeavyPct) {

@@ -100,6 +100,7 @@ function base(): Analysis {
       roleConfig: [],
       privilegedRoles: [],
       extensionAnonTables: [],
+      rpcSerializationFns: [],
       longRunning: [],
       locks: [],
       blocking: [],

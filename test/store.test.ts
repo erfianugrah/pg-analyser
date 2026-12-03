@@ -94,6 +94,7 @@ function makeAnalysis(opts: {
       roleConfig: [],
       privilegedRoles: [],
       extensionAnonTables: [],
+      rpcSerializationFns: [],
       longRunning: [],
       locks: [],
       blocking: [],

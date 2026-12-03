@@ -497,6 +497,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_depend + has_table_privilege SQL; no metric family",
   },
+  rpc_raises_serialization_failure: {
+    clause: "no-metric",
+    why: "pg_proc source text + EXECUTE privilege SQL; the rollback counter that corroborates it is not specific to this cause",
+  },
   data_api_exposed_surface: {
     clause: "no-metric",
     why: "has_table_privilege SQL + PostgREST config; no metric family",

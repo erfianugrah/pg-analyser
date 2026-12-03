@@ -998,7 +998,9 @@ describe("sqlPrivileges (non-superuser --db-url, e.g. the postgres role)", () =>
       },
     };
     await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: readonly });
-    expect(seen.some((q) => /has_function_privilege/.test(q))).toBe(false);
+    // The probe is the query under test; other planes may call has_function_privilege
+    // themselves (QUERIES.rpcSerializationFns does, for the EXECUTE grants).
+    expect(seen.some((q) => q === QUERIES.rolePrivileges)).toBe(false);
   });
 
   // work-pg-analyser#56: pg_file_settings is superuser-only by default; a

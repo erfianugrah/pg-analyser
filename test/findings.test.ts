@@ -98,6 +98,7 @@ function base(): Analysis {
       roleConfig: [],
       privilegedRoles: [],
       extensionAnonTables: [],
+      rpcSerializationFns: [],
       longRunning: [],
       locks: [],
       blocking: [],
@@ -6123,5 +6124,36 @@ describe("lock-table findings (work-pg-analyser#54)", () => {
     expect(
       deriveFindings(a).some((x) => /^(lock_table_|pred_lock_)/.test(x.heuristicId ?? "")),
     ).toBe(false);
+  });
+});
+
+describe("RPC functions that raise SQLSTATE 40001 (work-pg-analyser#66)", () => {
+  const fn = {
+    schema: "public",
+    fn: "public.rs_raise_40001()",
+    lang: "plpgsql",
+    anon_exec: true,
+    auth_exec: true,
+    service_exec: true,
+    has_handler: false,
+    xact_commit: null,
+    xact_rollback: null,
+    stats_age: null,
+  };
+  const find = (a: Analysis) =>
+    deriveFindings(a).find((f) => f.heuristicId === "rpc_raises_serialization_failure");
+
+  test("deriveFindings carries the finding with its catalogued card", () => {
+    const a = base();
+    a.sql.rpcSerializationFns = [fn];
+    const f = find(a);
+    expect(f?.severity).toBe("high");
+    expect(f?.title).toContain("can raise SQLSTATE 40001");
+    expect(f?.remediation).toContain("PT409");
+    expect(f?.docUrl).toContain("postgrest");
+  });
+
+  test("an empty plane produces nothing", () => {
+    expect(find(base())).toBeUndefined();
   });
 });

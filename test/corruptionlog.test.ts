@@ -678,6 +678,7 @@ function emptyAnalysis(): Analysis {
       roleConfig: [],
       privilegedRoles: [],
       extensionAnonTables: [],
+      rpcSerializationFns: [],
       configState: [],
       fileSettings: [],
       sizeGap: [],

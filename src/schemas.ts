@@ -599,6 +599,10 @@ export const Analysis = z.object({
     // Back-compat defaults: an older analysis.json lacks both, so the findings skip.
     privilegedRoles: SqlRows.default([]),
     extensionAnonTables: SqlRows.default([]),
+    // plpgsql functions in application schemas whose source raises SQLSTATE 40001,
+    // with who can EXECUTE them (work-pg-analyser#66, src/rpcretrysql.ts). The
+    // function body is never collected. Back-compat default: absent = not measured.
+    rpcSerializationFns: SqlRows.default([]),
     longRunning: SqlRows,
     locks: SqlRows,
     blocking: SqlRows,

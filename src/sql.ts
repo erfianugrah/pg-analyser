@@ -2,6 +2,7 @@ import { NON_APP_SCHEMAS_SQL } from "./appschema.ts";
 import { SIZED_PARAMS } from "./configstate.ts";
 import { gucMsSql, MAINT_QUERIES } from "./maintsql.ts";
 import { managedRoleSql } from "./managedroles.ts";
+import { RPC_QUERIES } from "./rpcretrysql.ts";
 
 /**
  * The perf diagnostic query set. Sourced from the Supabase Postgres
@@ -2326,6 +2327,9 @@ export const QUERIES = {
 
   // Maintenance-signal planes (work-pg-analyser#58 H1): src/maintsql.ts.
   ...MAINT_QUERIES,
+
+  // RPC functions that raise SQLSTATE 40001 (work-pg-analyser#66): src/rpcretrysql.ts.
+  ...RPC_QUERIES,
 
   // Lock-table headroom (work-pg-analyser#54), three planes read by
   // locktable.ts. lockCapacity: the settings behind the nominal slot counts
