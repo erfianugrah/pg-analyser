@@ -18,6 +18,7 @@ import { minorsBehind } from "./pgversions.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
+import { rewriteHeadroom, sizeGapFinding } from "./sizegap.ts";
 import {
   fmtWindow,
   ioCaveat,
@@ -1530,6 +1531,9 @@ export function deriveFindings(a: Analysis): Finding[] {
       : null,
   );
   if (churn) out.push(churn);
+  // Database directory bytes no relation accounts for (work-pg-analyser#57).
+  const sizeGap = sizeGapFinding(a);
+  if (sizeGap) out.push(sizeGap);
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.
@@ -2583,17 +2587,22 @@ export function deriveFindings(a: Analysis): Finding[] {
     .filter((r) => r.bytes > 0)
     .sort((x, y) => y.bytes - x.bytes)[0];
   if (exactBloat && exactBloat.bytes >= THRESHOLDS.bloatMinBytes) {
+    // Free space on the data volume against the table + indexes a rewrite copies
+    // (work-pg-analyser#57); null when either number is unknown.
+    const room = rewriteHeadroom(a, exactBloat.row, { kind: "measured", serverMajor });
     out.push({
       severity: exactBloat.bytes >= THRESHOLDS.bloatMedBytes ? "med" : "low",
       category: "Capacity",
-      title: `~${exactBloat.pretty} reclaimable on ${exactBloat.name} (measured via pgstattuple; ${rewriteTool})`,
+      title: `~${exactBloat.pretty} reclaimable on ${exactBloat.name} (measured via pgstattuple; ${room?.titleLead ?? ""}${rewriteTool})`,
       anchor: "#bloat",
       evidence: joinEvidence(
         churnNote(exactBloat.name),
         bloatRewriteNote(exactBloat.row, "measured", serverMajor),
+        room?.note,
         bloatToastNote(exactBloat.row),
       ),
       ...meta("table_bloat"),
+      ...(room?.lead ? { remediation: `${room.lead} ${meta("table_bloat").remediation}` } : {}),
     });
   } else {
     // A pgstattuple measurement beats the pg_stats estimate for the same table:
@@ -2605,6 +2614,7 @@ export function deriveFindings(a: Analysis): Finding[] {
     if (worstBloat >= THRESHOLDS.bloatMinBytes) {
       const top = estimates.find((r) => num(r.waste_bytes) === worstBloat);
       const name = String(top?.name ?? "a table");
+      const room = rewriteHeadroom(a, top, { kind: "estimate", serverMajor });
       // The pg_stats estimator is noisy near 1x, so an estimate is med only
       // when it is both large in bytes and well above the table's expected size
       // (a row without bloat_x keeps the bytes-only grade).
@@ -2615,10 +2625,15 @@ export function deriveFindings(a: Analysis): Finding[] {
             ? "med"
             : "low",
         category: "Capacity",
-        title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then ${rewriteTool})`,
+        title: `~${String(top?.waste ?? "")} estimated reclaimable bloat on ${name} (pg_stats estimate - verify, then ${room?.titleLead ?? ""}${rewriteTool})`,
         anchor: "#bloat",
-        evidence: joinEvidence(churnNote(name), bloatRewriteNote(top, "estimate", serverMajor)),
+        evidence: joinEvidence(
+          churnNote(name),
+          bloatRewriteNote(top, "estimate", serverMajor),
+          room?.note,
+        ),
         ...meta("table_bloat"),
+        ...(room?.lead ? { remediation: `${room.lead} ${meta("table_bloat").remediation}` } : {}),
       });
     }
   }

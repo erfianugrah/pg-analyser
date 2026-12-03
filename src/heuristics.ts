@@ -361,6 +361,18 @@ export const THRESHOLDS = {
    * alone) are not. */
   sizedDefaultsMinRamGb: 8,
   sizedDefaultsMinParams: 3,
+  /** db_size_unaccounted: pg_database_size minus the sum of every relation's
+   * forks. A healthy gap measured on PG 17.11 is 161,459 bytes (pg_internal.init
+   * + PG_VERSION + pg_filenode.map), the same with 120,000 relations, so the
+   * 1 GiB floor sits ~6,600x above it. The share floor keeps 1 GiB on a
+   * multi-TB database (under 0.1%) from firing. The grades are chosen, not
+   * measured: med at 10 GiB, or at 30% of the database (a third of the
+   * directory that no size query by relation can see). No case-by-case
+   * evaluation of these two lines exists. */
+  sizeGapMinBytes: 1024 ** 3,
+  sizeGapMinFrac: 0.1,
+  sizeGapMedBytes: 10 * 1024 ** 3,
+  sizeGapMedFrac: 0.3,
 } as const;
 
 export type Plane =
@@ -1298,6 +1310,36 @@ export const HEURISTICS: Record<string, Heuristic> = {
     remediation:
       "On Supabase a disk can be increased but not decreased from Compute and Disk settings or the API. Disks right-size during a project upgrade, to 1.2x the database size (minimum 8 GB), so reclaim first (drop or truncate data you no longer need, pg_repack bloat, drop unused indexes) to bring the database size down, then run the project upgrade (Project Settings > Infrastructure). Deleting rows alone does not shrink the database size until the space is reclaimed. Contact support if an upgrade is not available for the project. Self-hosted: resize the volume with your storage tooling.",
     docUrl: "https://supabase.com/docs/guides/platform/database-size#reducing-disk-size",
+    reviewed: R,
+  },
+  db_size_unaccounted: {
+    id: "db_size_unaccounted",
+    plane: "Storage",
+    sql: "-- the gap: database directory size minus every fork of every relation that has storage\nSELECT pg_database_size(current_database()) AS db_bytes,\n  sum(pg_relation_size(c.oid, 'main') + pg_relation_size(c.oid, 'fsm')\n    + pg_relation_size(c.oid, 'vm') + pg_relation_size(c.oid, 'init')) AS relation_bytes\nFROM pg_class c\nWHERE c.relkind IN ('r', 'i', 'S', 't', 'm') AND NOT c.relisshared;\n-- superuser: files under base/<db oid> that no relation owns (largest first)\nSELECT f AS file, (pg_stat_file('base/' || d.oid || '/' || f)).size AS bytes\nFROM pg_database d, pg_ls_dir('base/' || d.oid) AS f\nWHERE d.datname = current_database() AND f ~ '^[0-9]+([_.][0-9a-z]+)*$'\n  AND pg_filenode_relation(0, substring(f from '^[0-9]+')::oid) IS NULL\nORDER BY bytes DESC LIMIT 20;",
+    howToVerify:
+      "Re-run the gap query once the files are gone: the gap returns to the size of pg_internal.init, PG_VERSION and pg_filenode.map (161,459 bytes on a fresh PostgreSQL 17.11 database, unchanged with 120,000 relations), and the superuser file scan lists no file with data that matches no relation.",
+    whyItMatters:
+      "pg_database_size() counts every file in the database directory, but table and index sizes, VACUUM, DROP and REPACK only reach relations Postgres knows about. Bytes in files no relation owns sit on the data volume where nothing in the database can read or reclaim them, and they count toward the volume's used percentage and the disk-full line while no table accounts for them.",
+    remediation:
+      "Do not delete files from the data directory by hand: a file that matches no relation can be the new copy of a VACUUM FULL, CLUSTER, REINDEX or CREATE INDEX that has not committed yet, and removing a file a relation still uses corrupts it. Check for running rewrites first. Cleanup of orphaned files is a provider or support operation (on Supabase, contact support with the file list from the evidence); a dump and restore, or a logical migration into a new database, starts without them. Files named pgrn* belong to the PGroonga extension: read its documentation before touching them.",
+    docUrl: `${PG}storage-file-layout.html`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL disk usage",
+        url: `${PG}diskusage.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL size and file-location functions",
+        url: `${PG}functions-admin.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PGroonga pgroonga_database_remove (pgrn* files)",
+        url: "https://pgroonga.github.io/reference/functions/pgroonga-database-remove.html",
+      },
+    ],
     reviewed: R,
   },
   checksum_failure: {

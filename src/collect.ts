@@ -224,6 +224,7 @@ export async function collect(
   let canHbaRules = true;
   let canReadFile = true;
   let canFileSettings = true;
+  let canLsDir = true;
   if (sqlServing && runner.source === "superuser") {
     try {
       const row = (await runner.run(QUERIES.rolePrivileges))[0];
@@ -231,7 +232,8 @@ export async function collect(
         canHbaRules = row.hba_rules !== false;
         canReadFile = row.read_file !== false;
         canFileSettings = row.file_settings !== false;
-        if (!canHbaRules || !canReadFile || !canFileSettings) {
+        canLsDir = row.ls_dir !== false;
+        if (!canHbaRules || !canReadFile || !canFileSettings || !canLsDir) {
           const skipped = [
             !canHbaRules ? "the pg_hba weak-auth check (pg_hba_file_rules)" : null,
             !canReadFile
@@ -239,6 +241,9 @@ export async function collect(
               : null,
             !canFileSettings
               ? "the configuration-file check (pg_file_settings: file errors and pending values)"
+              : null,
+            !canLsDir
+              ? "the data-directory file scan (orphan and non-relation files; pg_ls_dir)"
               : null,
           ].filter(Boolean);
           errors.push({
@@ -349,6 +354,8 @@ export async function collect(
     fileSettings,
     configState,
     walDirSize,
+    sizeGap,
+    orphanFiles,
     authAudit,
     authMfa,
     metricsText,
@@ -451,6 +458,11 @@ export async function collect(
     // it. Gate to the superuser tier so it never warns on a PAT run. (sql()
     // already no-ops when the preflight found the DB not accepting connections.)
     runner.source === "superuser" ? sql("walDirSize") : Promise.resolve([]),
+    // The size gap is plain size functions (no privilege), so both tiers run it.
+    // Its file-level view lists the data directory with pg_ls_dir / pg_stat_file,
+    // superuser-only by default: gate on the tier and on the privilege probe.
+    sql("sizeGap"),
+    runner.source === "superuser" && canLsDir ? sql("orphanFiles") : Promise.resolve([]),
     sql("authAudit"),
     sql("authMfa"),
     transport && dbServing
@@ -1223,6 +1235,8 @@ export async function collect(
       walArchiving,
       checksumFailures,
       walDirSize,
+      sizeGap,
+      orphanFiles,
       amcheckIndex,
       amcheckHeap,
       hbaRules,

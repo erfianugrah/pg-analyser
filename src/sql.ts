@@ -452,6 +452,98 @@ export const QUERIES = {
       count(*) as wal_segments
     from pg_ls_waldir()`,
 
+  // Database size not accounted for by relations (src/sizegap.ts,
+  // db_size_unaccounted). pg_database_size() counts every file in the database
+  // directory; this sums all four forks of every relation kind that has storage
+  // (r table, i index, S sequence, t TOAST table, m matview - the rest have no
+  // file, checked with pg_relation_filenode()). Shared catalogs are left out:
+  // their files are in global/, not in pg_database_size. TOAST tables and
+  // indexes are summed as their own relations, so nothing counts twice. Runs on
+  // both SQL tiers (sizes need no privilege); a healthy gap is the 161 KB of
+  // pg_internal.init + PG_VERSION + pg_filenode.map. other_tablespace_relations
+  // counts relations whose files are outside base/<db oid>, which the superuser
+  // file scan does not list.
+  sizeGap: /* sql */ `
+    select
+      pg_database_size(current_database()) as db_bytes,
+      coalesce(sum(
+          pg_relation_size(c.oid, 'main') + pg_relation_size(c.oid, 'fsm')
+        + pg_relation_size(c.oid, 'vm') + pg_relation_size(c.oid, 'init')), 0)::bigint as relation_bytes,
+      count(*) as relations,
+      (select count(*)
+         from pg_class x
+         join pg_database d on d.datname = current_database()
+        where x.relkind in ('r', 'i', 'S', 't', 'm')
+          and not x.relisshared
+          and coalesce(nullif(x.reltablespace, 0), d.dattablespace) <> 1663) as other_tablespace_relations
+    from pg_class c
+    where c.relkind in ('r', 'i', 'S', 't', 'm') and not c.relisshared`,
+
+  // File-level view of the same gap (superuser: pg_ls_dir / pg_stat_file are
+  // superuser-only by default - collect.ts gates it on the rolePrivileges
+  // probe). Lists base/<db oid>, maps each numeric filenode (segment .N and
+  // _fsm/_vm/_init suffixes stripped) with pg_filenode_relation(0, filenode):
+  // NULL = no relation owns it. Empty files are skipped (a dropped relation's
+  // first segment stays at zero length until the next checkpoint), temp files
+  // (t<backend>_<filenode>, which pg_filenode_relation cannot map) are only
+  // counted, and PG_VERSION / pg_filenode.map / pg_internal.init are the three
+  // standard non-relation files. Everything else with a non-numeric name is an
+  // extension's own file (e.g. PGroonga's pgrn*). rewrites_running: the new
+  // file of a rewrite or index build that has not committed also matches no
+  // relation. Default tablespace only. Read-only; pg_stat_file uses missing_ok
+  // so a file dropped mid-scan is not an error.
+  orphanFiles: /* sql */ `
+    with dbdir as (
+      select 'base/' || oid::text as dir
+      from pg_database
+      where datname = current_database()
+    ),
+    files as (
+      select
+        f.name,
+        dbdir.dir || '/' || f.name as path,
+        case
+          when f.name ~ '^[0-9]{1,10}(_(fsm|vm|init))?([.][0-9]+)?$'
+            then substring(f.name from '^[0-9]+')::bigint
+        end as filenode,
+        f.name ~ '^t[0-9]+_[0-9]+(_(fsm|vm|init))?([.][0-9]+)?$' as is_temp,
+        (f.name in ('PG_VERSION', 'pg_filenode.map')
+          or f.name ~ '^pg_internal[.]init([.][0-9]+)?$') as is_known
+      from dbdir
+      cross join lateral pg_ls_dir(dbdir.dir, true, false) as f(name)
+    ),
+    orphans as (
+      select f.name, s.size, s.modification
+      from files f
+      left join lateral pg_stat_file(f.path, true) s on true
+      where f.filenode is not null
+        and f.filenode <= 4294967295
+        and coalesce(s.size, 0) > 0
+        and pg_filenode_relation(0, f.filenode::oid) is null
+    ),
+    others as (
+      select f.name, s.size
+      from files f
+      left join lateral pg_stat_file(f.path, true) s on true
+      where f.filenode is null and not f.is_temp and not f.is_known
+    )
+    select
+      (select count(*) from files) as dir_files,
+      (select count(*) from files where is_temp) as temp_files,
+      (select count(*) from orphans) as orphan_files,
+      (select count(distinct substring(name from '^[0-9]+')) from orphans) as orphan_filenodes,
+      (select coalesce(sum(size), 0) from orphans)::bigint as orphan_bytes,
+      (select min(modification)::text from orphans) as orphan_oldest,
+      (select max(modification)::text from orphans) as orphan_newest,
+      (select string_agg(name || ' ' || size || ' bytes', ', ' order by size desc)
+         from (select name, size from orphans order by size desc limit 5) t) as orphan_top,
+      (select count(*) from others) as other_files,
+      (select coalesce(sum(size), 0) from others)::bigint as other_bytes,
+      (select string_agg(name || ' ' || coalesce(size, 0) || ' bytes', ', ' order by size desc nulls last)
+         from (select name, size from others order by size desc nulls last limit 5) t) as other_top,
+      (select count(*) from pg_stat_progress_cluster)
+        + (select count(*) from pg_stat_progress_create_index) as rewrites_running`,
+
   // amcheck targets: valid app-schema B-tree indexes, biggest first (capped).
   // collect.ts calls bt_index_check(oid, false) per row - a thrown error is a
   // corruption hit. Superuser + amcheck-installed + opt-in only (see collect).
@@ -885,7 +977,11 @@ export const QUERIES = {
       (select count(*) from pg_attribute a
         where a.attrelid = table_bloat.relid and a.attisdropped) as dropped_cols,
       (select s.n_dead_tup from pg_stat_all_tables s where s.relid = table_bloat.relid) as dead_tuples,
-      (select s.n_live_tup from pg_stat_all_tables s where s.relid = table_bloat.relid) as live_tuples
+      (select s.n_live_tup from pg_stat_all_tables s where s.relid = table_bloat.relid) as live_tuples,
+      -- heap + TOAST + every index: the "table size plus the index sizes" a
+      -- rewrite (VACUUM FULL, CLUSTER, REPACK, pg_repack) needs free as a copy
+      -- (work-pg-analyser#57, src/sizegap.ts rewriteHeadroom)
+      pg_total_relation_size(table_bloat.relid) as total_relation_bytes
     from table_bloat
     where relpages > otta
       -- Ignore tiny tables: the pg_stats estimator divides by an estimated
@@ -950,7 +1046,9 @@ export const QUERIES = {
       -- reclaimable is a floor on what a rewrite frees when dropped_cols > 0.
       (select count(*) from pg_attribute a where a.attrelid = measured.oid and a.attisdropped) as dropped_cols,
       (select st.n_dead_tup from pg_stat_all_tables st where st.relid = measured.oid) as dead_tuples,
-      (select st.n_live_tup from pg_stat_all_tables st where st.relid = measured.oid) as live_tuples
+      (select st.n_live_tup from pg_stat_all_tables st where st.relid = measured.oid) as live_tuples,
+      -- heap + TOAST + every index (see bloat): what a rewrite's copy can need
+      pg_total_relation_size(measured.oid) as total_relation_bytes
     from measured
     order by reclaimable_bytes desc`,
 
@@ -1389,7 +1487,11 @@ export const QUERIES = {
       (select rolsuper from pg_roles where rolname = current_user) as superuser,
       has_function_privilege('pg_catalog.pg_hba_file_rules()', 'execute') as hba_rules,
       has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'execute') as read_file,
-      has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'execute') as file_settings`,
+      has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'execute') as file_settings,
+      -- the two functions orphanFiles calls (superuser-only by default; the docs
+      -- say each overload is granted separately, so probe the exact ones used)
+      (has_function_privilege('pg_catalog.pg_ls_dir(text, boolean, boolean)', 'execute')
+        and has_function_privilege('pg_catalog.pg_stat_file(text, boolean)', 'execute')) as ls_dir`,
 
   hbaRules: /* sql */ `
     select

@@ -119,6 +119,8 @@ function base(): Analysis {
       unloggedTables: [],
       checksumFailures: [],
       walDirSize: [],
+      sizeGap: [],
+      orphanFiles: [],
       amcheckIndex: [],
       amcheckHeap: [],
     },
@@ -5524,6 +5526,125 @@ describe("table_bloat evidence: dead tuples and dropped columns", () => {
       },
     ];
     expect(bloat(a)?.evidence).not.toContain("TOAST");
+  });
+});
+
+describe("table_bloat rewrite headroom (work-pg-analyser#57)", () => {
+  const GiB = 1024 ** 3;
+  const bloat = (a: Analysis) => deriveFindings(a).find((x) => x.heuristicId === "table_bloat");
+  const diskWith = (availGiB: number) => ({
+    sizeGb: 100,
+    iops: null,
+    type: null,
+    throughputMibps: null,
+    usedBytes: (100 - availGiB) * GiB,
+    availBytes: availGiB * GiB,
+    lastModifiedAt: null,
+    autoscale: null,
+    modifiable: null,
+  });
+  const measured = {
+    name: "public.events",
+    reclaimable_bytes: 20 * GiB,
+    reclaimable: "20 GB",
+    total_relation_bytes: 30 * GiB,
+    dead_tuples: 0,
+  };
+
+  test("free space under table + indexes: the title and the fix say free space first", () => {
+    const a = base();
+    a.disk = diskWith(15);
+    a.sql.bloatExact = [measured];
+    const f = bloat(a);
+    expect(f?.title).toContain("measured via pgstattuple; free disk space first, then pg_repack)");
+    expect(f?.evidence).toContain("Rewrite headroom: 15.0 GB free on the data volume");
+    expect(f?.evidence).toContain("30.0 GB here");
+    expect(f?.remediation?.startsWith("Free disk space first")).toBe(true);
+    // the catalogued fix is kept after the lead
+    expect(f?.remediation).toContain("Reclaim online with pg_repack");
+  });
+
+  test("enough free space: a covering note, title and fix unchanged", () => {
+    const a = base();
+    a.disk = diskWith(80);
+    a.sql.bloatExact = [measured];
+    const f = bloat(a);
+    expect(f?.title).toContain("measured via pgstattuple; pg_repack)");
+    expect(f?.title).not.toContain("free disk space first");
+    expect(f?.evidence).toContain("covers the table plus its indexes");
+    expect(f?.remediation?.startsWith("Reclaim online")).toBe(true);
+  });
+
+  test("the pg_stats estimate path follows the same rule, free space from the disk trend series", () => {
+    const a = base();
+    const t = Date.parse("2026-12-02T10:00:00Z") / 1000;
+    a.trends = [
+      { title: "Disk size (bytes)", unit: "bytes", points: [{ t, v: 100 * GiB }] },
+      { title: "Disk used (%)", unit: "%", points: [{ t, v: 85 }] },
+    ] as unknown as Analysis["trends"];
+    a.sql.bloat = [
+      {
+        name: "public.docs",
+        bloat_x: 4,
+        waste: "9231 MB",
+        waste_bytes: 9_679_888_384,
+        total_relation_bytes: 30 * GiB,
+      },
+    ];
+    const f = bloat(a);
+    expect(f?.title).toContain(
+      "pg_stats estimate - verify, then free disk space first, then pg_repack)",
+    );
+    expect(f?.evidence).toContain("latest disk trend sample 2026-12-02 10:00 UTC");
+  });
+
+  test("no free-space figure or no table size: the card is exactly what it was", () => {
+    const a = base();
+    a.sql.bloatExact = [measured];
+    const f = bloat(a);
+    expect(f?.title).toBe(
+      "~20 GB reclaimable on public.events (measured via pgstattuple; pg_repack)",
+    );
+    expect(f?.evidence ?? "").not.toContain("Rewrite headroom");
+    const b = base();
+    b.disk = diskWith(15);
+    b.sql.bloatExact = [{ ...measured, total_relation_bytes: undefined }];
+    expect(bloat(b)?.evidence ?? "").not.toContain("Rewrite headroom");
+  });
+});
+
+describe("db_size_unaccounted through deriveFindings", () => {
+  test("a planted-gap analysis yields the finding; a healthy one does not", () => {
+    const a = base();
+    a.sql.sizeGap = [
+      {
+        db_bytes: 20 * 1024 ** 3,
+        relation_bytes: 17 * 1024 ** 3,
+        relations: 300,
+        other_tablespace_relations: 0,
+      },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "db_size_unaccounted");
+    expect(f?.severity).toBe("low");
+    a.sql.sizeGap = [
+      {
+        db_bytes: 84_743_859,
+        relation_bytes: 84_582_400,
+        relations: 248,
+        other_tablespace_relations: 0,
+      },
+    ];
+    expect(deriveFindings(a).some((x) => x.heuristicId === "db_size_unaccounted")).toBe(false);
+  });
+
+  test("an analysis.json without the planes parses with empty defaults", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.sizeGap;
+    delete raw.sql.orphanFiles;
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.sizeGap).toEqual([]);
+    expect(a.sql.orphanFiles).toEqual([]);
+    expect(deriveFindings(a).some((x) => x.heuristicId === "db_size_unaccounted")).toBe(false);
   });
 });
 

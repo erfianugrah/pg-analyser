@@ -115,6 +115,8 @@ function makeAnalysis(opts: {
       unloggedTables: [],
       checksumFailures: [],
       walDirSize: [],
+      sizeGap: [],
+      orphanFiles: [],
       amcheckIndex: [],
       amcheckHeap: [],
     },

@@ -656,6 +656,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   storage_concentration: { clause: "no-metric", why: "table-size SQL; no metric family" },
   index_heavy_table: { clause: "no-metric", why: "index-vs-heap size SQL; no metric family" },
   checksum_failure: { clause: "no-metric", why: "pg_stat_database checksum SQL; no metric family" },
+  db_size_unaccounted: {
+    clause: "no-metric",
+    why: "pg_database_size minus the summed pg_relation_size forks, plus a pg_ls_dir file scan: SQL only; pg_database_size_bytes (a panel) is just the first half of the difference",
+  },
   managed_schema_no_pk: { clause: "no-metric", why: "catalogue SQL; no metric family" },
   index_corruption: { clause: "no-metric", why: "amcheck bt_index_check; no metric family" },
   heap_corruption: { clause: "no-metric", why: "amcheck verify_heapam; no metric family" },

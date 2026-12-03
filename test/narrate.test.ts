@@ -121,6 +121,8 @@ function base(): Analysis {
       unloggedTables: [],
       checksumFailures: [],
       walDirSize: [],
+      sizeGap: [],
+      orphanFiles: [],
       amcheckIndex: [],
       amcheckHeap: [],
     },

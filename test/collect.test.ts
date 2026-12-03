@@ -1082,6 +1082,75 @@ describe("sqlPrivileges (non-superuser --db-url, e.g. the postgres role)", () =>
     expect(seen.some((q) => q === QUERIES.configState)).toBe(true);
     expect(seen.some((q) => q === QUERIES.fileSettings)).toBe(false);
   });
+
+  // work-pg-analyser#57: the size gap runs on both tiers, the file scan only
+  // for a role that can execute pg_ls_dir and pg_stat_file.
+  test("no pg_ls_dir privilege -> the file scan is skipped with a note, the size gap still runs", async () => {
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        if (q === QUERIES.rolePrivileges)
+          return [
+            { role: "postgres", superuser: false, hba_rules: true, read_file: true, ls_dir: false },
+          ];
+        if (q === QUERIES.sizeGap)
+          return [
+            { db_bytes: 100, relation_bytes: 90, relations: 3, other_tablespace_relations: 0 },
+          ];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(seen.some((q) => q === QUERIES.orphanFiles)).toBe(false);
+    expect(a.sql.orphanFiles).toEqual([]);
+    expect(a.sql.sizeGap[0]?.db_bytes).toBe(100);
+    const notes = a.errors.filter((e) => e.source === "sqlPrivileges");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.message).toContain("pg_ls_dir");
+    expect(notes[0]?.message).not.toContain("pg_hba_file_rules");
+  });
+
+  test("superuser with pg_ls_dir -> the file scan runs and is stored", async () => {
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        if (q === QUERIES.rolePrivileges)
+          return [
+            {
+              role: "supabase_admin",
+              superuser: true,
+              hba_rules: true,
+              read_file: true,
+              ls_dir: true,
+            },
+          ];
+        if (q === QUERIES.orphanFiles) return [{ dir_files: 12, orphan_files: 0 }];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(seen.some((q) => q === QUERIES.orphanFiles)).toBe(true);
+    expect(a.sql.orphanFiles[0]?.dir_files).toBe(12);
+    expect(a.errors.some((e) => e.source === "sqlPrivileges")).toBe(false);
+  });
+
+  test("read-only (PAT) tier runs the size gap but never the file scan", async () => {
+    const seen: string[] = [];
+    const readonly = {
+      source: "read-only" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        return [];
+      },
+    };
+    await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: readonly });
+    expect(seen.some((q) => q === QUERIES.sizeGap)).toBe(true);
+    expect(seen.some((q) => q === QUERIES.orphanFiles)).toBe(false);
+  });
 });
 
 describe("fetchDataApiUsage", () => {

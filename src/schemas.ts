@@ -528,6 +528,11 @@ export const Analysis = z.object({
     // pg_wal directory size (superuser only). Feeds disk-footprint math.
     // Empty when not superuser / not granted pg_monitor. Back-compat default.
     walDirSize: SqlRows.default([]),
+    // Database size vs the sum of its relations' forks (both SQL tiers) and the
+    // file-level view of the gap (superuser + pg_ls_dir only). One row each;
+    // empty when not collected. src/sizegap.ts. Back-compat default.
+    sizeGap: SqlRows.default([]),
+    orphanFiles: SqlRows.default([]),
     // amcheck integrity results (opt-in, superuser + extension gated). One row
     // per corruption hit; empty means "not run" OR "ran clean". Back-compat.
     amcheckIndex: SqlRows.default([]),

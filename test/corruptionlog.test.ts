@@ -680,6 +680,8 @@ function emptyAnalysis(): Analysis {
       extensionAnonTables: [],
       configState: [],
       fileSettings: [],
+      sizeGap: [],
+      orphanFiles: [],
       longRunning: [],
       locks: [],
       blocking: [],
