@@ -914,6 +914,25 @@ matter, and the Postgres source of the versions named):
   collected field names the instance type, so disk_throughput_high compares
   with the provisioned gp3 value only (work-pg-analyser#59 stays open for the
   instance cap).
+- **Lab-driven corrections, same day** (work-pg-analyser#63, #65, #66;
+  supabase-lab experiments extension-acl, multixact-slru,
+  rpc-serialization-retry). multixact_slru_misses no longer names savepoints
+  (one MultiXact per locking transaction either way); it names a row many
+  transactions share-lock that is also UPDATEd, and a "candidates, not a
+  diagnosis" line from QUERIES.fkParentUpdates (FK parents with UPDATEs over
+  the table window) that never changes severity; 16x multixact buffers
+  removed member reads but recovered only 15-20% of median latency in the
+  lab. extension_table_anon_writable names a REST and a GraphQL route per
+  table: pg_graphql (1.6.2 source) lists schemas with USAGE that are on the
+  request's search_path, which through PostgREST is `db_extra_search_path`
+  (Management `/v1/projects/{ref}/postgrest`, now in
+  `analysis.dataApi.extraSearchPath`; three hosted projects read
+  `public, extensions` on 2026-12-03, the assumed default), tables need a PK
+  and a selectable column, no TRUNCATE mutation. rpc_raises_serialization_failure
+  (rpcretry.ts, rpcretrysql.ts): plpgsql functions in exposed schemas whose
+  source RAISEs 40001; PostgREST 12.2.12-14.18 retry it without bound, 16.0+
+  answers once; HIGH when anon/authenticated can EXECUTE and no EXCEPTION
+  handler, else MED; the platform's PostgREST build is not collected.
 
 2026-12-02 additions (perf review of a PG 19 no-PAT run; work-pg-analyser#42,
 #43, #44; the SQL shapes re-run on a PG 18.7 scratch cluster and the real PG 19
