@@ -1,6 +1,7 @@
 import { appRows, isAppSchema } from "./appschema.ts";
 import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
 import { dataApiFindings } from "./dataapi.ts";
+import { diskThroughputFinding } from "./diskthroughput.ts";
 import { freezeLogFinding } from "./freezelog.ts";
 import { type DocRef, meta, THRESHOLDS } from "./heuristics.ts";
 import { clientCacheNote, clientWriteFinding } from "./iostats.ts";
@@ -3094,6 +3095,9 @@ export function deriveFindings(a: Analysis): Finding[] {
       ...meta("disk_iops_high"),
     });
   }
+  // Disk throughput (MiB/s) against the provisioned gp3 value; own module.
+  const diskThroughput = diskThroughputFinding(a);
+  if (diskThroughput) out.push(diskThroughput);
 
   // --- Trend-driven capacity findings (data-aware) --------------------------
   // These read the 30/90-day series via trendstats. Each is gated by

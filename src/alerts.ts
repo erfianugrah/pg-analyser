@@ -611,6 +611,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "the denominator is provisioned IOPS from the Management API disk plane",
   },
+  disk_throughput_high: {
+    clause: "no-metric",
+    why: "the denominator is provisioned throughput (throughput_mibps) from the Management API disk plane",
+  },
   wal_slot_growing: { clause: "no-metric", why: "pg_replication_slots SQL; no metric family" },
   wal_retained_inactive_slot: {
     clause: "no-metric",

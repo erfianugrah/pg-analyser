@@ -1261,6 +1261,42 @@ describe("deriveFindings", () => {
     expect(deriveFindings(a).some((x) => x.title.includes("Disk IOPS"))).toBe(false);
   });
 
+  test("disk throughput: derived read+write MiB/s against the provisioned gp3 value", () => {
+    const a = base();
+    a.disk = {
+      sizeGb: 8,
+      iops: 3000,
+      type: "gp3",
+      throughputMibps: 125,
+      usedBytes: 1,
+      availBytes: 9,
+      lastModifiedAt: null,
+      modifiable: null,
+      autoscale: null,
+    };
+    const MIB = 1048576;
+    const mk = (title: string, mibps: number) => ({
+      title,
+      unit: "bytes",
+      points: Array.from({ length: 121 }, (_, i) => ({
+        t: 1_700_000_000 + i * 21600,
+        v: mibps * MIB,
+      })),
+    });
+    a.trends = [mk("Disk read (bytes/s)", 60), mk("Disk write (bytes/s)", 50)];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "disk_throughput_high");
+    expect(f?.severity).toBe("med");
+    expect(f?.category).toBe("Capacity");
+    expect(f?.title).toContain("88% of provisioned");
+    expect(f?.remediation).toBeTruthy();
+    expect(f?.whyItMatters).toBeTruthy();
+    expect(f?.docUrl).toContain("supabase.com");
+    // Throughput does not trip the IOPS card and vice versa.
+    expect(deriveFindings(a).some((x) => x.title.includes("Disk IOPS"))).toBe(false);
+    a.trends = [mk("Disk read (bytes/s)", 10), mk("Disk write (bytes/s)", 10)];
+    expect(deriveFindings(a).some((x) => x.heuristicId === "disk_throughput_high")).toBe(false);
+  });
+
   test("txid wraparound flagged high past 40%", () => {
     const a = base();
     a.sql.txidWraparound = [

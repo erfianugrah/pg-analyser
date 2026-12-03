@@ -1668,6 +1668,26 @@ export const HEURISTICS: Record<string, Heuristic> = {
     ],
     reviewed: R,
   },
+  disk_throughput_high: {
+    id: "disk_throughput_high",
+    plane: "Storage",
+    howToVerify:
+      "Re-read the Disk read/write (bytes/s) trend after the change: the p95 of read + write should sit well under the provisioned throughput. The Observability 'Disk IO balance' stat folds throughput and IOPS into one number (the lower remaining balance of the two), so use this series, not that stat, to tell which limit is the busy one.",
+    whyItMatters:
+      "Throughput is a disk limit of its own, separate from IOPS: large scans, bulk loads, index builds and VACUUM move many bytes per I/O operation, so they can use all of the provisioned MiB/s while IOPS stay far below theirs. Once the limit is reached the disk throttles every query waiting on I/O and latency rises across the board (Supabase compute-and-disk docs: if you hit your IOPS or throughput limit, throttling will occur).",
+    remediation:
+      'Cut the bytes first: indexes and cache hit for the scans, off-peak scheduling for bulk loads, index builds and backups. To raise the ceiling instead: gp3 starts at 125 MB/s, can be provisioned up to 2,000 MB/s and is billed per MB/s above the included 125 (Supabase disk docs); provisioning more requires Large compute or above, and the effective throughput is the lower of the compute size\'s limit and the disk\'s provisioned value, so check the compute size\'s limit on the Compute and Disk page before buying more - provisioned throughput above that limit is not used. Provisioned throughput is capped by provisioned IOPS (0.25 MB/s per IOPS), so raising it can need IOPS first. UI: Infrastructure settings (Compute and Disk). API: POST /v1/projects/{ref}/config/disk with {"attributes":{"type":"gp3","iops":N,"throughput_mibps":M,"size_gb":G}}.',
+    docUrl: SB_COMPUTE_DISK,
+    refs: [
+      {
+        tier: "fix",
+        label: "Manage Disk Throughput usage",
+        url: "https://supabase.com/docs/guides/platform/manage-your-usage/disk-throughput",
+      },
+      { tier: "infra", label: "AWS EBS gp3 volumes", url: AWS_EBS_GP },
+    ],
+    reviewed: R,
+  },
   wal_retained_inactive_slot: {
     id: "wal_retained_inactive_slot",
     plane: "Storage",

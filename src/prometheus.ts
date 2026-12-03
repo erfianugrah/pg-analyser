@@ -97,6 +97,18 @@ export function buildPanels(refMatcher: string): TrendPanel[] {
       unit: "",
       query: sums(rate5("node_disk_writes_completed_total")),
     },
+    // Byte rates, same titles as the store-backed computeTrends: the numerator
+    // of disk_throughput_high (summed over every block device, like the IOPS).
+    {
+      title: "Disk read (bytes/s)",
+      unit: "bytes",
+      query: sums(rate5("node_disk_read_bytes_total")),
+    },
+    {
+      title: "Disk write (bytes/s)",
+      unit: "bytes",
+      query: sums(rate5("node_disk_written_bytes_total")),
+    },
     { title: "Deadlocks/s", unit: "", query: sums(rate5("pg_stat_database_deadlocks_total")) },
     // Checkpoints: requested (WAL filled before the interval) vs timed (regular
     // checkpoint_timeout). A high requested share -> raise max_wal_size.

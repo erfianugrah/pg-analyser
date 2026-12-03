@@ -294,7 +294,7 @@ Sources: Supabase Compute & Disk docs; Supabase High Disk I/O docs.
 | `index_corruption` | amcheck `bt_index_check` raised on an app B-tree index (opt-in `--amcheck`; superuser + amcheck installed) | any | high | HAVE |
 | `heap_corruption` | amcheck `verify_heapam` returned corruption rows for a table (opt-in `--amcheck heap`) | any | high | HAVE |
 | `disk_iops_high` | derived read+write IOPS / provisioned | >= 80% | med | HAVE (trend) |
-| `disk_throughput_high` | derived MB/s / provisioned | >= 80% | med | NEW (trend) |
+| `disk_throughput_high` | p95 of read + write MiB/s (the `Disk read (bytes/s)` + `Disk write (bytes/s)` trend series, joined on timestamp, summed over every block device) against the provisioned gp3 `throughput_mibps` of the Management API disk plane (absent for io2 and in no-PAT mode, then no finding). The compute size's own limit is NOT compared (see the notes below); the card says so. Evidence names the sum-over-devices and mean-rate-per-sample caveats, p95 above 100% (a gp3 data volume does not burst), and a volume modified inside the graded stretch | p95 >= `diskThroughputFrac` 80%, gated by `sufficient()`; judged on the last `recentSignalDays` 14d when the window is longer and that stretch has its own `sufficient()` points | med; low and dated when only earlier in the window | HAVE (trend; `src/diskthroughput.ts`) |
 | `bloat_estimate_suspect` | app table whose HEAP bytes per live row (total minus indexes minus TOAST - both already reported in biggestTables) exceed 8 KB while the pg_stats bloat estimator says ~un-bloated (< 1.5x): the estimator's blind spot, nudge to pgstattuple. Row count is the larger of n_live_tup and `pg_class.reltuples` - inside a short stats window n_live_tup only counts inserts since the reset (measured: a monthly partition at 4,141 live vs 109,527 reltuples read as 59 KB/row). A heap tuple cannot span the 8 kB page and values over ~2 KB are TOASTed, so > 8 KB/row of heap is dead/free space or a stale n_live_tup, never inline data. Indexes and TOAST are excluded precisely so a 768-dim vector table (3 KB/row TOAST + an ANN index rivalling the heap) reads as explained, not suspect | >= 8 KB/row heap, est < 1.5x, >= 1000 rows, >= 50 MB heap | low | HAVE |
 | `vector_index_halfvec` note | `pct_of_table` in vectorIndexes is over `pg_table_size` (heap + TOAST, no indexes); the main fork alone read a 2 GB ivfflat as "1714% of table" beside a 4.7 GB total for the same table | - | - | - |
 | `disk_io_budget_depleted` | small instance bursting then throttled to baseline | sustained at baseline under load | med | NEW |
@@ -319,7 +319,7 @@ Per-compute disk limits (Supabase Compute & Disk docs; gp3 default 3,000 IOPS /
 | Nano | 250 | 11,800 | 5 | 261 |
 | Micro | 500 | 11,800 | 11 | 261 |
 | Small | 1,000 | 11,800 | 22 | 261 |
-| Medium | 2,000 | 11,800 | 43 | 261 |
+| Medium | 2,000 | 11,800 | 39 | 261 |
 | Large | 3,600 | 20,000 | 79 | 594 |
 | XL | 6,000 | 20,000 | 149 | 594 |
 | 2XL | 12,000 | 20,000 | 297 | 594 |
@@ -327,6 +327,26 @@ Per-compute disk limits (Supabase Compute & Disk docs; gp3 default 3,000 IOPS /
 | 8XL | 40,000 | 40,000 | 1,188 | 1,188 |
 | 12XL | 50,000 | 50,000 | 1,781 | 1,781 |
 | 16XL | 80,000 | 80,000 | 2,375 | 2,375 |
+| 24XL | 120,000 | 120,000 | 3,750 | 3,750 |
+| 48XL | 240,000 | 240,000 | 5,000 | 5,000 |
+
+Every number in that table is a per-size FLOOR, not a project's cap. The
+docs page renders it from the Supabase repo's `packages/shared-data/
+compute-disk-limits.ts`, which takes, per compute size, the minimum over every
+instance configuration the size can run on (`instance-disk-limits.ts`, values
+from the AWS EBS-optimized tables, "last verified 2026-10-23"; read 2026-12-03)
+and says "the actual limits of a given project can be higher". Example: Large
+is 79 baseline / 594 max MB/s on one configuration and 81 / 1,250 on others;
+Medium's baseline throughput floor is 39 (the 43 here before 2026-12-03 was
+the t-series value). The Management API does not report the instance type, and
+pg-analyser does not collect the compute size (`billing/addons`
+`compute_instance` variant), so `disk_throughput_high` compares only against the
+provisioned value and says the compute limit was not checked. That direction is
+safe: effective throughput is the lower of the compute limit and the
+provisioned value (compute-and-disk docs), so the finding can only under-report.
+Not implemented, needs the exact instance type or a measured plateau: a
+`disk_throughput_overprovisioned` finding (provisioned throughput above what the
+instance can push). The floor alone cannot say the excess is unusable.
 
 Notes:
 - Disk IO Budget: Nano..Medium burst above baseline for a while, then throttle
