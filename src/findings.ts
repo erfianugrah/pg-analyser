@@ -23,6 +23,7 @@ import {
   sessionTimeoutFinding,
 } from "./maintsignals.ts";
 import { minorsBehind } from "./pgversions.ts";
+import { poolerWaitFinding } from "./poolerwait.ts";
 import { replicaFindings } from "./replicas.ts";
 import { crashRecoveryCard } from "./restartlog.ts";
 import { referencesOwnTable } from "./rls.ts";
@@ -42,6 +43,7 @@ import {
 } from "./statswindow.ts";
 import { timeoutRiskFinding } from "./stmttimeout.ts";
 import { tableChurnFinding } from "./tablechurn.ts";
+import { topQueryFinding } from "./topquery.ts";
 
 export { parseIntervalDays };
 
@@ -1628,35 +1630,10 @@ export function deriveFindings(a: Analysis): Finding[] {
       ...meta("query_high_variance"),
     });
   }
-  // Headline: the single statement consuming the largest share of DB time. The
-  // per-signal query findings (spill, variance, seq scan) flag symptoms; this
-  // names the biggest time sink - the biggest single tuning target. Wires the
-  // topQueryDbTimePct threshold. topStatements is ordered by total_exec_time desc.
-  const topByTime = a.sql.topStatements[0];
-  if (topByTime && num(topByTime.pct) >= THRESHOLDS.topQueryDbTimePct) {
-    // Attribution by default (low) - a dominant query is often a normal hot
-    // path. Escalate to med only when it ALSO has real per-call cost (a slow
-    // mean), i.e. a plan/index problem rather than a cheap high-frequency query,
-    // or when it dominates AND carries real total time - a 44% share of an idle
-    // database (25 s of exec time in a week, measured) is not a MED.
-    const expensive =
-      num(topByTime.mean_ms) >= 50 ||
-      (num(topByTime.pct) >= 3 * THRESHOLDS.topQueryDbTimePct &&
-        num(topByTime.total_ms) >= THRESHOLDS.topQueryEscalateMinTotalMs);
-    // A dominant statement that is a cron job whose recent runs are cheap is a
-    // finished batch, not today's biggest tuning target - keep it as attribution.
-    const hist = cronHistoricalNote(a, topByTime);
-    out.push({
-      severity: expensive && !hist ? "med" : "low",
-      category: "Performance",
-      // pct is over the app-workload set (sql.ts APP_QUERY: platform
-      // housekeeping excluded), not all of pg_stat_statements.
-      title: `One query is ${topByTime.pct}% of app query time (${topByTime.calls} calls, ${topByTime.mean_ms}ms mean)`,
-      anchor: "#outliers",
-      evidence: [String(topByTime.query ?? ""), hist].filter(Boolean).join(" "),
-      ...meta("top_query_db_time"),
-    });
-  }
+  // Headline: the single statement consuming the largest share of DB time
+  // (src/topquery.ts). Wires topQueryDbTimePct.
+  const topQuery = topQueryFinding(a, cronHistoricalNote);
+  if (topQuery) out.push(topQuery);
   // Per-query disk-read cold spot: a statement serving most of its buffer reads
   // from disk (low per-query cache-hit) drives IOPS + tail latency even when the
   // GLOBAL cache-hit ratio looks healthy. Complements cache_hit_low.
@@ -2927,20 +2904,11 @@ export function deriveFindings(a: Analysis): Finding[] {
     const pts = a.trends.find((t) => t.title === title)?.points ?? [];
     return pts.length ? pts.reduce((sum, p) => sum + p.v, 0) / pts.length : 0;
   };
-  const maxMetric = (name: string) =>
-    a.metrics.samples.filter((s) => s.name === name).reduce((mx, s) => Math.max(mx, s.value), 0);
   const sumMetric = (name: string) =>
     a.metrics.samples.filter((s) => s.name === name).reduce((sum, s) => sum + s.value, 0);
-  const waiting = maxMetric("pgbouncer_pools_client_waiting_connections");
-  if (waiting > 0) {
-    out.push({
-      severity: "med",
-      category: "Capacity",
-      title: `${waiting} client${waiting === 1 ? "" : "s"} waiting on the pooler`,
-      anchor: "#metrics",
-      ...meta("pooler_clients_waiting"),
-    });
-  }
+  // Pooler queueing from the PgBouncer pool metrics (src/poolerwait.ts).
+  const poolerWait = poolerWaitFinding(a);
+  if (poolerWait) out.push(poolerWait);
   // Memory pressure from sustained PAGING (rate; needs >=2 snapshots / a
   // Prometheus). Deliberately NOT swap occupancy: swap is tiny (~1GB) and the
   // kernel parks cold anon pages there, so a full-but-idle swap is normal. The

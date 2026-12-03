@@ -195,6 +195,14 @@ export const THRESHOLDS = {
    * a 44% share of an idle database (25 s in a week, measured) is attribution,
    * not a MED. */
   topQueryEscalateMinTotalMs: 600_000,
+  /** The top query's slow-mean escalation needs at least this many calls in
+   * the stats window; fewer is a one-off (a DO block run once for 3.2 s was a
+   * MED on a hosted run, work-pg-analyser#67). Ours, not a Postgres number. */
+  topQueryEscalateMinCalls: 10,
+  /** pooler_clients_waiting is med when the oldest queued client of a pool has
+   * waited at least this long (PgBouncer maxwait, whole seconds); maxwait 0 is
+   * under a second, a server connection being opened (work-pg-analyser#67). */
+  poolerMaxWaitMedS: 1,
   /** Sustained PSI stall % (Linux /proc/pressure; fraction of time tasks waited
    * on a resource, from >=2 snapshots / a Prometheus). A truer saturation
    * signal than a utilization snapshot - work can stall while idle% looks fine. */

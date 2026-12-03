@@ -1599,6 +1599,50 @@ describe("deriveFindings", () => {
     expect(f?.title).toContain("4 clients");
   });
 
+  // work-pg-analyser#67: a hosted run caught 1 storage client waiting with
+  // maxwait 0 while its pool had a server connection logging in - a connection
+  // being opened, not a queue. PgBouncer SHOW POOLS: maxwait is how long the
+  // oldest client in the queue has waited, in seconds.
+  const pool = (name: string, value: number, user = "supabase_storage_admin") => ({
+    name,
+    labels: { database: "postgres", user },
+    value,
+  });
+  test("pooler_clients_waiting: maxwait 0 with a server logging in is low, not med", () => {
+    const a = base();
+    a.metrics.samples = [
+      pool("pgbouncer_pools_client_waiting_connections", 1),
+      pool("pgbouncer_pools_client_maxwait_seconds", 0),
+      pool("pgbouncer_pools_server_login_connections", 1),
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
+    expect(f?.severity).toBe("low");
+    expect(f?.title).toContain("under 1 s");
+    expect(f?.evidence).toContain("supabase_storage_admin");
+    expect(f?.evidence).toContain("logging in");
+  });
+
+  test("pooler_clients_waiting: a client queued for seconds stays med", () => {
+    const a = base();
+    a.metrics.samples = [
+      pool("pgbouncer_pools_client_waiting_connections", 3, "authenticator"),
+      pool("pgbouncer_pools_client_maxwait_seconds", 4, "authenticator"),
+      pool("pgbouncer_pools_client_waiting_connections", 1),
+      pool("pgbouncer_pools_client_maxwait_seconds", 0),
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
+    expect(f?.severity).toBe("med");
+    expect(f?.title).toContain("3 clients");
+    expect(f?.evidence).toContain("oldest 4 s");
+  });
+
+  test("pooler_clients_waiting: no maxwait on the scrape keeps the old med grade", () => {
+    const a = base();
+    a.metrics.samples = [pool("pgbouncer_pools_client_waiting_connections", 2)];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
+    expect(f?.severity).toBe("med");
+  });
+
   test("idle-in-transaction disabled flagged", () => {
     const a = base();
     a.sql.pgSettings = [{ name: "idle_in_transaction_session_timeout", setting: "0", unit: "ms" }];
@@ -3307,6 +3351,19 @@ describe("new coverage findings (stage 2/3)", () => {
     expect(deriveFindings(a).find((x) => x.heuristicId === "top_query_db_time")?.severity).toBe(
       "med",
     );
+  });
+
+  // work-pg-analyser#67: a hosted run graded a DO block that ran once (3.2 s)
+  // MED as the biggest tuning target. A slow mean over a handful of calls is a
+  // one-off (migration, manual script), not a recurring cost.
+  test("top_query_db_time: a slow statement run once stays low", () => {
+    const a = base();
+    a.sql.topStatements = [
+      { queryid: "1", pct: 14.1, calls: 1, mean_ms: 3248.69, total_ms: 3248.69, query: "do $x$" },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "top_query_db_time");
+    expect(f?.severity).toBe("low");
+    expect(f?.evidence).toContain("ran 1 time");
   });
 
   test("top_query_db_time: below threshold -> no finding", () => {

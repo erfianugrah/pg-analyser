@@ -504,8 +504,8 @@ src/
                  public_schema_create, top_query_db_time (the single statement
                  with the largest share of total exec time - wires the dead
                  topQueryDbTimePct threshold; attribution/low by default, med
-                 on real per-call cost OR on share >=3x the threshold plus
-                 >=600s total time),
+                 on real per-call cost over >= 10 calls OR on share >=3x the
+                 threshold plus >=600s total time; src/topquery.ts),
                  query_disk_reads_high (per-query cache-miss - the complement to
                  the global cache-hit ratio), public_bucket (public storage
                  bucket, Security awareness), unlogged_table (durability),
@@ -946,6 +946,19 @@ matter, and the Postgres source of the versions named):
   source RAISEs 40001; PostgREST 12.2.12-14.18 retry it without bound, 16.0+
   answers once; HIGH when anon/authenticated can EXECUTE and no EXCEPTION
   handler, else MED; the platform's PostgREST build is not collected.
+- **False-positive pass on healthy databases** (work-pg-analyser#67): three
+  hosted PG 17.6 projects (PAT tier) and a `supabase/postgres:17.12.0.006`
+  container after pgbench (superuser no-PAT tier). None of the 2026-12-03
+  detectors fired; every new plane returned rows (the size gap read 158,867
+  bytes on all three hosted projects and 161,459 locally, inside the healthy
+  band). That container logs to stderr, so the server-log planes were not
+  exercised. Two older rules did over-grade: top_query_db_time went MED on a
+  DO block run once (3.2 s), now needs >= 10 calls for the slow-mean branch
+  (src/topquery.ts); pooler_clients_waiting went MED on one storage client
+  with PgBouncer maxwait 0 and a server connection logging in on its pool,
+  now low unless a waiting pool's maxwait is >= 1 s (src/poolerwait.ts;
+  PgBouncer SHOW POOLS docs: maxwait is the oldest queued client's wait in
+  seconds, sv_login is servers logging in).
 
 2026-12-02 additions (perf review of a PG 19 no-PAT run; work-pg-analyser#42,
 #43, #44; the SQL shapes re-run on a PG 18.7 scratch cluster and the real PG 19
