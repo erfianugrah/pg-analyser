@@ -99,6 +99,7 @@ function base(ref = "r", collectedAt = "2026-01-01T00:00:00Z"): Analysis {
       freezeLog: null,
       restartLog: null,
       timeoutLog: null,
+      corruptionLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],

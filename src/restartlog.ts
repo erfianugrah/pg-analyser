@@ -89,7 +89,7 @@ type Ev =
       ts: string;
     };
 
-function tOf(date: string, time: string, zone: string | undefined): number | null {
+export function tOf(date: string, time: string, zone: string | undefined): number | null {
   let off = "Z";
   if (zone && /^[+-]/.test(zone)) {
     const digits = zone.replace(":", "");

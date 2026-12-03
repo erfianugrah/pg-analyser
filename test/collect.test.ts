@@ -781,6 +781,88 @@ describe("logDirProbe (superuser log-directory three-fact probe)", () => {
     expect(blob).not.toContain("SELECT token");
   });
 
+  test("data-corruption lines in the filtered log read become corruptionLog, with schema.table names and no query text (work-pg-analyser#55)", async () => {
+    const lines = [
+      "2026-12-03 05:48:01.321 UTC [53] XX001 postgres@postgres ERROR:  uncommitted xmin 743 needs to be frozen",
+      '2026-12-03 05:48:01.321 UTC [53] XX001 postgres@postgres CONTEXT:  while scanning block 0 of relation "public.t6"',
+      "2026-12-03 05:49:22.380 UTC [40] XX001 postgres@postgres ERROR:  invalid page in block 0 of relation base/5/16393",
+      "2026-12-03 05:49:22.380 UTC [40] XX001 postgres@postgres STATEMENT:  select * from accounts where ssn='123-45-6789'",
+    ].join("\n");
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        if (/pg_ls_logdir\(\)/.test(q))
+          return [
+            {
+              node_addr: "10.0.0.7",
+              name: "postgresql.log",
+              size: 5000,
+              modification: "2026-12-03T06:00:00Z",
+            },
+          ];
+        if (/pg_read_file/.test(q)) return [{ chunk: lines }];
+        if (/relfilenode = any/.test(q))
+          return [{ k: "f", id: "16393", db: "5", name: "public.t1" }];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    const log = a.sql.corruptionLog;
+    expect(log?.coverage.method).toBe("grep");
+    expect(log?.total).toBe(2);
+    expect(log?.families.map((f) => f.id).sort()).toEqual(["invalid_page", "uncommitted_xmin"]);
+    expect(log?.relations.map((r) => r.name).sort()).toEqual([
+      "public.t1 (base/5/16393)",
+      "public.t6",
+    ]);
+    expect(JSON.stringify(a.sql.corruptionLog)).not.toContain("123-45-6789");
+    // the filtered read carries the new patterns, so these lines reach the parser at all
+    expect(
+      seen.some((q) => q.includes("needs to be frozen") && q.includes("regexp_split_to_table")),
+    ).toBe(true);
+  });
+
+  test("a log scan that finds no corruption line records a zero with its coverage; a failed name lookup keeps the raw path and leaves a note", async () => {
+    const mk = (chunk: string, failNames: boolean) => ({
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (/pg_ls_logdir\(\)/.test(q))
+          return [
+            {
+              node_addr: "10.0.0.7",
+              name: "postgresql.log",
+              size: 5000,
+              modification: "2026-12-03T06:00:00Z",
+            },
+          ];
+        if (/pg_read_file/.test(q)) return [{ chunk }];
+        if (/relfilenode = any/.test(q) && failNames) throw new Error("boom");
+        return [];
+      },
+    });
+    const clean = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: mk(
+        "2026-12-03 05:00:00.000 UTC [7] LOG:  checkpoint complete: wrote 10 buffers",
+        false,
+      ),
+    });
+    expect(clean.sql.corruptionLog?.total).toBe(0);
+    expect(clean.sql.corruptionLog?.coverage.method).toBe("grep");
+
+    const broken = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: mk(
+        "2026-12-03 05:49:22.380 UTC [40] ERROR:  invalid page in block 0 of relation base/5/16393",
+        true,
+      ),
+    });
+    expect(broken.sql.corruptionLog?.relations).toEqual([{ name: "base/5/16393", count: 1 }]);
+    expect(broken.errors.some((e) => e.source === "corruptionNames")).toBe(true);
+  });
+
   test("a failing server-log tail read leaves a collection note, not a silent null", async () => {
     // Measured: a run took ~9x longer than usual and lockWave came back null
     // with no note - the failure only reached a debug log line.

@@ -1,4 +1,5 @@
 import { detectEpisodes } from "./contention.ts";
+import { nameCorruptionRelations, parseCorruptionLog } from "./corruptionlog.ts";
 import { fetchDataApiUsage } from "./dataapi.ts";
 import { parseFreezeLog } from "./freezelog.ts";
 import { THRESHOLDS } from "./heuristics.ts";
@@ -910,6 +911,7 @@ export async function collect(
   let freezeLog: Analysis["sql"]["freezeLog"] = null;
   let restartLog: Analysis["sql"]["restartLog"] = null;
   let timeoutLog: Analysis["sql"]["timeoutLog"] = null;
+  let corruptionLog: Analysis["sql"]["corruptionLog"] = null;
   if (logProbe?.readable && probeRows.length > 0 && canReadFile) {
     const CHUNK = 4_000_000;
     const RUN_BUDGET = 20_000_000;
@@ -974,6 +976,11 @@ export async function collect(
         lockWave = summary;
         freezeLog = parseFreezeLog(text);
         timeoutLog = parseTimeoutLog(text, {
+          method: "tail",
+          files: chunks.length,
+          bytesScanned: total,
+        });
+        corruptionLog = parseCorruptionLog(text, {
           method: "tail",
           files: chunks.length,
           bytesScanned: total,
@@ -1049,7 +1056,20 @@ export async function collect(
         users: [],
         coverage: cov,
       };
+      corruptionLog = parseCorruptionLog(parts.join("\n"), cov) ?? {
+        total: 0,
+        families: [],
+        days: [],
+        codes: [],
+        relations: [],
+        coverage: cov,
+      };
     }
+    corruptionLog = await safe(
+      "corruptionNames",
+      () => nameCorruptionRelations(runner, corruptionLog),
+      corruptionLog,
+    );
     const grepRestarts = parts.length ? parseRestartLog(parts.join("\n")) : null;
     if (grepRestarts)
       restartLog = {
@@ -1202,6 +1222,7 @@ export async function collect(
       freezeLog,
       restartLog,
       timeoutLog,
+      corruptionLog,
     },
     metrics: { available: metricsText != null, samples },
     trends,

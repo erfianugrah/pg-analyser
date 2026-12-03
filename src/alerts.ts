@@ -647,6 +647,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   managed_schema_no_pk: { clause: "no-metric", why: "catalogue SQL; no metric family" },
   index_corruption: { clause: "no-metric", why: "amcheck bt_index_check; no metric family" },
   heap_corruption: { clause: "no-metric", why: "amcheck verify_heapam; no metric family" },
+  server_log_corruption_signature: {
+    clause: "no-metric",
+    why: "server-log parse; no metric family",
+  },
   public_bucket: { clause: "no-metric", why: "storage buckets API plane; no metric family" },
   unlogged_table: { clause: "no-metric", why: "pg_class persistence SQL; no metric family" },
   // --- Connections ---------------------------------------------------------

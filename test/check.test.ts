@@ -99,6 +99,7 @@ function base(): Analysis {
       freezeLog: null,
       restartLog: null,
       timeoutLog: null,
+      corruptionLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],

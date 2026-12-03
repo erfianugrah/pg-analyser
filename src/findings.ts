@@ -1,5 +1,6 @@
 import { appRows, isAppSchema } from "./appschema.ts";
 import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
+import { corruptionLogFindings } from "./corruptionlog.ts";
 import { dataApiFindings } from "./dataapi.ts";
 import { diskThroughputFinding } from "./diskthroughput.ts";
 import { freezeLogFinding } from "./freezelog.ts";
@@ -3928,6 +3929,7 @@ export function deriveFindings(a: Analysis): Finding[] {
   out.push(...liveLockContentionFindings(a));
   out.push(...lockWaveFindings(a));
   out.push(...restartLogFindings(a));
+  out.push(...corruptionLogFindings(a));
 
   // Security config (auth / network / SSL) - pg-analyser-original Security findings.
   out.push(...securityConfigFindings(a));

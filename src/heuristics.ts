@@ -1373,6 +1373,36 @@ export const HEURISTICS: Record<string, Heuristic> = {
     ],
     reviewed: R,
   },
+  server_log_corruption_signature: {
+    id: "server_log_corruption_signature",
+    plane: "Storage",
+    sql: "-- which relation an 'invalid page' / 'could not read block' path is (0 = default tablespace; the last number of base/<db>/<filenode>):\nSELECT pg_filenode_relation(0, <filenode>);\n-- a TOAST table's owner is the number in pg_toast_<oid>:\nSELECT <oid>::regclass;\n-- then check each named relation (amcheck, opt-in; pg-analyser analyze --amcheck heap does the same):\nSELECT * FROM verify_heapam('<schema>.<table>');\nSELECT bt_index_check('<schema>.<index>'::regclass, true);",
+    howToVerify:
+      "After the fix window, scan the server log again: the per-day count of these messages should be zero and stay zero across a full autovacuum cycle. Run amcheck on the named relations (verify_heapam on tables, bt_index_check on indexes), but a clean run does not clear them. The amcheck docs say it 'can only prove the presence of corruption; it cannot prove its absence', and for this signature in particular: on a PostgreSQL 17.11 test cluster, a table whose tuples carried the xmin-committed hint bit while pg_xact recorded their transaction as aborted returned no rows from verify_heapam, while VACUUM (FREEZE) on it raised 'uncommitted xmin N needs to be frozen' (REL_17 verify_heapam.c does not compare a committed hint with pg_xact for a tuple outside an update chain; heap_pre_freeze_checks 'deliberately avoid[s] relying on tuple hint bits'). The log is the evidence that amcheck can miss.",
+    whyItMatters:
+      "These messages are raised only when the server finds data it cannot trust: a page that fails its header or checksum test, a TOAST value with chunks missing, an index page that is zeroed or malformed, a tuple whose transaction ID is older than the table's own freeze horizon, a hint bit that contradicts pg_xact, a transaction-status file it cannot read. SQLSTATE XX001 is data_corrupted and XX002 is index_corrupted. The xmin and relfrozenxid messages are raised inside VACUUM's freeze pass, so the same bad tuple aborts every vacuum of that table, relfrozenxid cannot advance, and the table drifts toward transaction-ID wraparound while thousands of errors a day go unread. The amcheck documentation lists faulty storage hardware, relation files overwritten or modified by unrelated software, bugs in PostgreSQL, faulty backup and restore tools and user error among the observed causes. The log shows errors being raised, not how much data is wrong, and a scan covers only the uncompressed log files still on disk.",
+    remediation:
+      "Treat this as a possible data-integrity incident, not a tuning item. 1. Stop and preserve: take a physical backup or volume snapshot of the instance now, keep the server log files and the WAL, and do not rewrite the named relations (REINDEX, VACUUM FULL, CLUSTER, pg_repack) before a copy exists, because a rewrite trusts the damaged pages. 2. Locate: run amcheck on the relations named in the evidence (verify_heapam for tables, bt_index_check for indexes; pg-analyser analyze --amcheck heap) and read the howToVerify caveat before treating a clean result as an all-clear. 3. Escalate: open a ticket with the provider or the Postgres support channel and attach the families, the first and last timestamps and the relations from this finding, plus the Postgres version history of the instance (major upgrades, restores, point-in-time recoveries) around the first timestamp. 4. Compare: restore the last backup from before the first logged error into a scratch instance and compare the named tables there; restoring the affected relations from it is the usual repair for heap and TOAST damage, and REINDEX only fixes an index whose heap is sound.",
+    docUrl: `${PG}amcheck.html`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL error codes: class XX, internal error",
+        url: `${PG}errcodes-appendix.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "Server log formats: csvlog and jsonlog columns",
+        url: `${PG}runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-CSVLOG`,
+      },
+      {
+        tier: "fix",
+        label: "Supabase backups / PITR",
+        url: "https://supabase.com/docs/guides/platform/backups",
+      },
+    ],
+    reviewed: R,
+  },
   work_mem_blast: {
     id: "work_mem_blast",
     plane: "Config",

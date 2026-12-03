@@ -106,6 +106,7 @@ function makeAnalysis(opts: {
       freezeLog: null,
       restartLog: null,
       timeoutLog: null,
+      corruptionLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],

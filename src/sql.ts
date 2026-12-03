@@ -2029,8 +2029,23 @@ export const RESTART_LINE_PATTERN =
 export const TIMEOUT_CANCEL_PATTERN = "canceling statement due to statement timeout";
 
 /**
- * Filtered read of one window of a server-log file for restart lines and
- * statement-timeout cancellations. Same
+ * The data-corruption signatures corruptionlog.ts counts (work-pg-analyser#55),
+ * as one POSIX regex for the server-side filter: the message families (texts
+ * from the Postgres source, listed in corruptionlog.ts), the SQLSTATE
+ * XX001 data_corrupted / XX002 index_corrupted where the line carries it
+ * (csvlog column, jsonlog state_code, or a %e in a stderr log_line_prefix -
+ * required to sit before the severity label so a STATEMENT line, which repeats
+ * the prefix, does not cross the wire), and the vacuum CONTEXT line that names
+ * the table for a heap error. XX000 is not a filter term: it is the default
+ * code of any ERROR, so only a known message makes it evidence.
+ * test/corruptionlog.test.ts runs real captured lines through it.
+ */
+export const CORRUPTION_LINE_PATTERN =
+  'needs to be frozen|from before (relfrozenxid|relminmxid|xid cutoff|multi freeze cutoff)|contains update XID|could not access status of transaction|invalid page in block|page verification failed|could not read blocks? [0-9]+|missing chunk number|unexpected chunk (number|size)|contains (unexpected zero|corrupted) page|,(ERROR|FATAL|PANIC|WARNING),XX00[12],|"state_code":"XX00[12]"|XX00[12] [^:]*(ERROR|FATAL|PANIC|WARNING):|while (scanning|vacuuming|cleaning up|truncating) (block|relation|index)';
+
+/**
+ * Filtered read of one window of a server-log file for restart lines,
+ * statement-timeout cancellations and data-corruption signatures. Same
  * allowlist and integer inlining as logTailQuery; the filter runs server-side
  * so only matching lines cross the wire (a 16 MB window returns a few KB).
  * A line split across two windows is lost - restart lines are a handful per
@@ -2040,7 +2055,7 @@ export function logGrepQuery(filename: string, offset: number, len: number): str
   const safe = filename.replace(/[^A-Za-z0-9._-]/g, "");
   const off = Math.max(0, Math.floor(offset));
   const n = Math.max(0, Math.floor(len));
-  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}'`;
+  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}|${CORRUPTION_LINE_PATTERN}'`;
 }
 
 /** Resolve relids (integer OIDs) to schema.table names in the same superuser session. */

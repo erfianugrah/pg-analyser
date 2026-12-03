@@ -628,6 +628,32 @@ export const Analysis = z.object({
       })
       .nullable()
       .default(null),
+    // Data-corruption signatures counted from the same server-log read
+    // (corruptionlog.ts, work-pg-analyser#55): families, per-day counts, relation
+    // names. Counts and identifiers only - never a log line, message or query text.
+    corruptionLog: z
+      .object({
+        /** Lines counted (the same event in stderr, csvlog and jsonlog counts once). */
+        total: z.number(),
+        /** Most lines first. first/last are UTC "YYYY-MM-DD HH:MM:SS", or "unknown" when the line has no timestamp. */
+        families: z.array(
+          z.object({ id: z.string(), count: z.number(), first: z.string(), last: z.string() }),
+        ),
+        /** UTC day, newest first. */
+        days: z.array(z.object({ day: z.string(), count: z.number() })),
+        /** SQLSTATE where the log line carries it (csvlog, jsonlog, or %e in a stderr prefix). */
+        codes: z.array(z.object({ code: z.string(), count: z.number() })),
+        /** Relation named by the message or its vacuum CONTEXT; collect.ts adds the schema.table for file paths and TOAST tables. */
+        relations: z.array(z.object({ name: z.string(), count: z.number() })),
+        coverage: z.object({
+          method: z.enum(["grep", "tail"]),
+          files: z.number().optional(),
+          bytesScanned: z.number().optional(),
+          truncated: z.boolean().optional(),
+        }),
+      })
+      .nullable()
+      .default(null),
     // Restart history from the same server-log tails (restartlog.ts): each
     // startup paired with the stop before it. Timestamps + enums only.
     restartLog: z
