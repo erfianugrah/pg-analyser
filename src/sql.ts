@@ -2012,6 +2012,36 @@ export const QUERIES = {
     from pg_stat_slru
     order by name`,
 
+  // Foreign-key parent tables that are also UPDATEd (multixact_slru_misses
+  // candidates). A child INSERT takes FOR KEY SHARE on the parent row, so
+  // concurrent child inserts on one parent row create a MultiXact there; a
+  // measured lab penalty needed the same parent row to be UPDATEd as well.
+  // One row per parent table with the number of distinct referencing tables
+  // and the table-counter UPDATE totals (cumulative since the stats reset; the
+  // finding divides by the window). App schemas only; a 1,000-update floor
+  // keeps lookup tables out. A foreign key to a partitioned table is cloned
+  // onto each partition, so the parent shows up per leaf partition (the table
+  // whose rows are locked and updated); a self-reference counts itself as a
+  // referencing table. Checked on PG 15.20 and 17.11 scratch clusters.
+  fkParentUpdates: /* sql */ `
+    select
+      pn.nspname as schema,
+      pn.nspname || '.' || pc.relname as "table",
+      count(distinct con.conrelid)::int as child_tables,
+      s.n_tup_upd as updates,
+      s.n_tup_hot_upd as hot_updates,
+      s.n_live_tup as live_rows
+    from pg_constraint con
+    join pg_class pc on pc.oid = con.confrelid
+    join pg_namespace pn on pn.oid = pc.relnamespace
+    join pg_stat_user_tables s on s.relid = pc.oid
+    where con.contype = 'f'
+      and pn.nspname not in (${NON_APP_SCHEMAS_SQL})
+      and s.n_tup_upd >= 1000
+    group by pn.nspname, pc.relname, s.n_tup_upd, s.n_tup_hot_upd, s.n_live_tup
+    order by s.n_tup_upd desc
+    limit 10`,
+
   // Per-backend-type I/O (pg_stat_io, PG16+): who does the reads, writes and
   // fsyncs - client backends vs checkpointer vs bgwriter vs autovacuum. Time
   // columns are 0 unless track_io_timing is on (the config finding nudges

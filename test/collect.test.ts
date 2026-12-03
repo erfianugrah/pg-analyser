@@ -1638,3 +1638,45 @@ describe("read replicas (work-pg-analyser#53)", () => {
     );
   });
 });
+
+describe("FK parents with UPDATE totals (multixact_slru_misses candidates)", () => {
+  const t = () => fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+  const parent = {
+    schema: "app",
+    table: "app.accounts",
+    child_tables: 2,
+    updates: 1_500_000,
+    hot_updates: 0,
+    live_rows: 5,
+  };
+
+  test("both SQL tiers run the plane and the analysis carries its rows", async () => {
+    for (const source of ["read-only", "superuser"] as const) {
+      const seen: string[] = [];
+      const runner = {
+        source,
+        run: async (q: string) => {
+          seen.push(q);
+          return q === QUERIES.fkParentUpdates ? [parent] : [];
+        },
+      };
+      const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+      expect(seen).toContain(QUERIES.fkParentUpdates);
+      expect(a.sql.fkParentUpdates).toHaveLength(1);
+      expect(a.sql.fkParentUpdates[0]?.table).toBe("app.accounts");
+    }
+  });
+
+  test("a failing plane is one collection note and no rows, not a failed run", async () => {
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (q === QUERIES.fkParentUpdates) throw new Error("boom");
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.sql.fkParentUpdates).toEqual([]);
+    expect(a.errors.some((e) => e.source === "sql:fkParentUpdates")).toBe(true);
+  });
+});

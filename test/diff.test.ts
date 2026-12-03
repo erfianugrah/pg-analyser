@@ -97,6 +97,7 @@ function base(ref = "r", collectedAt = "2026-01-01T00:00:00Z"): Analysis {
       ioByBackend: [],
       bgwriter: [],
       slru: [],
+      fkParentUpdates: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],

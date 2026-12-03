@@ -29,6 +29,21 @@
  * remediation says to ask a managed platform about them; it does not claim
  * they are unavailable.
  *
+ * The cause named on the card comes from a lab reproduction (local Docker,
+ * stock and Supabase PG15 and PG17 images, 64 clients): a row that many
+ * transactions share-lock (a foreign-key child insert takes FOR KEY SHARE on
+ * the parent row) and that is ALSO UPDATEd. Creating MultiXacts alone was
+ * cheap (140k to 320k a minute, no member-cache reads); the penalty (batch p50
+ * 2.6 to 4x the no-lock control, ~93% of active backends on LWLock:BufferContent)
+ * appeared only with the parent-row UPDATE and only between 32 and 64 clients.
+ * Savepoints add one subtransaction-cache hit each, not MultiXacts (one per
+ * locking transaction either way), so they are not named as a source. 16x the
+ * member and offset buffers (PG17) removed the member reads in 15 of 15 runs
+ * and recovered 15 to 20% of the median latency. The counters cannot say which
+ * rows are share-locked and updated, so the evidence also lists FK parent
+ * tables with a high UPDATE rate (QUERIES.fkParentUpdates) as candidates;
+ * that list never changes the severity.
+ *
  * Skips on an analysis.json without the plane, when no MultiXact row has a
  * stats_reset (no window, no rate), and when no cache has read at least
  * THRESHOLDS.slruMinReads pages (a rate from a handful of reads is noise).
@@ -37,7 +52,13 @@
 import type { Finding } from "./findings.ts";
 import { meta, THRESHOLDS } from "./heuristics.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
-import { fmtWindow, slruCaveat, slruKind, windowDaysSince } from "./statswindow.ts";
+import {
+  fmtWindow,
+  parseIntervalDays,
+  slruCaveat,
+  slruKind,
+  windowDaysSince,
+} from "./statswindow.ts";
 
 export { slruKind };
 
@@ -131,6 +152,49 @@ function ageNote(a: Analysis): string {
   return ` Paired with the existing age figure: the oldest relminmxid age ${fmt(age)} (${pct}% of the 2 billion ceiling, see multixact_wraparound).`;
 }
 
+/** FK parent tables shown at most; the rest are counted. */
+const MAX_CANDIDATES = 5;
+
+type Candidate = { table: string; children: number; updates: number; perDay: number | null };
+
+/**
+ * Evidence line naming foreign-key parent tables with a high UPDATE rate, the
+ * tables where a row can be share-locked by child inserts and updated too.
+ * Candidates only: pg_stat_user_tables counts UPDATEs per table, not per row,
+ * and cannot say they hit the rows the foreign keys lock. "" when there are
+ * none (or the plane is absent, an analysis.json from before it).
+ */
+function candidatesNote(a: Analysis): string {
+  const win = parseIntervalDays(a.sql.tableStatsResetAge);
+  const days = win == null ? null : Math.max(win, MIN_WINDOW_DAYS);
+  const all = (a.sql.fkParentUpdates ?? [])
+    .map((r): Candidate => {
+      const updates = num(r.updates);
+      return {
+        table: String(r.table),
+        children: num(r.child_tables),
+        updates,
+        perDay: days == null ? null : updates / days,
+      };
+    })
+    .filter((c) => c.perDay == null || c.perDay >= THRESHOLDS.slruFkParentMinUpdatesPerDay)
+    .sort((p, q) => q.updates - p.updates);
+  if (all.length === 0) return "";
+  const shown = all
+    .slice(0, MAX_CANDIDATES)
+    .map(
+      (c) =>
+        `${c.table} (referenced by ${c.children} ${c.children === 1 ? "table" : "tables"}; ${fmtM(c.updates)} updates${c.perDay == null ? "" : `, ${fmtM(c.perDay)} a day`})`,
+    );
+  const scope =
+    win == null
+      ? "the table counters have no known reset date, so cumulative updates only, no rate"
+      : `rate over the ${fmtWindow(win)} table-counter window`;
+  const more =
+    all.length > MAX_CANDIDATES ? ` ${all.length - MAX_CANDIDATES} more over the line.` : "";
+  return ` Candidates, not a diagnosis: foreign-key parent tables whose rows are also UPDATEd (${scope}): ${shown.join("; ")}.${more} A row that foreign-key child inserts share-lock (FOR KEY SHARE) and that is also UPDATEd is the pattern behind the penalty measured in a lab reproduction; the counters cannot say whether these UPDATEs hit the rows the foreign keys lock.`;
+}
+
 export function multixactSlruFinding(a: Analysis): Finding | null {
   const caches = (a.sql.slru ?? [])
     .map((r) => readCache(r, a.meta?.collectedAt))
@@ -164,6 +228,7 @@ export function multixactSlruFinding(a: Analysis): Finding | null {
     ageNote(a),
     sizeNote(a),
     " A read happens when the MultiXact a lookup asks for is not among the cached pages: with many MultiXacts created, recent pages roll out of the cache, and old MultiXacts that rows still reference are not cached either. The counters do not say which; the creation figure and the relminmxid age above point at one or the other.",
+    candidatesNote(a),
     caveat ? ` ${caveat}` : "",
   ]
     .join("")

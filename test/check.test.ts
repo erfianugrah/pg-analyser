@@ -97,6 +97,7 @@ function base(): Analysis {
       ioByBackend: [],
       bgwriter: [],
       slru: [],
+      fkParentUpdates: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],

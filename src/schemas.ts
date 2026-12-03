@@ -490,6 +490,10 @@ export const Analysis = z.object({
     // pg_stat_slru (PG13+): per-SLRU hit/read/zeroed counters, each row with its
     // own stats_reset; multixact_slru_misses reads the two MultiXact rows.
     slru: SqlRows.default([]),
+    // Foreign-key parent tables with their UPDATE totals (multixact_slru_misses
+    // evidence: candidates for a share-locked row that is also updated).
+    // Back-compat default: an older analysis.json adds no candidates line.
+    fkParentUpdates: SqlRows.default([]),
     jitTopStatements: SqlRows.default([]),
     checkpointer: SqlRows.default([]),
     indexStats: SqlRows,

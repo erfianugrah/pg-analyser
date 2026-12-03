@@ -687,6 +687,11 @@ export async function collect(
   // pg_stat_slru exists from PG13 (PG15 is the oldest supported here), is a
   // plain view any role can read, and has no extension dependency.
   const slru = sqlServing ? await safe("sql:slru", () => runner.run(QUERIES.slru), []) : [];
+  // FK parents with UPDATE totals: the candidates line of multixact_slru_misses.
+  // Catalog + pg_stat_user_tables only, so any role reads it.
+  const fkParentUpdates = sqlServing
+    ? await safe("sql:fkParentUpdates", () => runner.run(QUERIES.fkParentUpdates), [])
+    : [];
   // pg_stat_statements jit_* fields landed in PG15; the plane is pgss-based so
   // it goes through the schema-rewritten map like the other pgss planes.
   const jitTopStatements =
@@ -1292,6 +1297,7 @@ export async function collect(
       ioByBackend,
       bgwriter,
       slru,
+      fkParentUpdates,
       jitTopStatements,
       checkpointer,
       indexStats,

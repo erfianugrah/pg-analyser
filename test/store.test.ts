@@ -104,6 +104,7 @@ function makeAnalysis(opts: {
       ioByBackend: [],
       bgwriter: [],
       slru: [],
+      fkParentUpdates: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],
