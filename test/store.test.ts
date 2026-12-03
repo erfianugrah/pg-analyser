@@ -69,6 +69,8 @@ function makeAnalysis(opts: {
       visibilityMap: [],
       hotUpdates: [],
       tableChurn: [],
+      configState: [],
+      fileSettings: [],
       timeoutRisk: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],

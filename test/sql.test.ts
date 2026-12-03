@@ -148,6 +148,25 @@ describe("perf query set is read-only", () => {
     expect(QUERIES.hbaRules).toContain("netmask");
   });
 
+  test("configState reads pending and instance-sized parameters, never the file location", () => {
+    expect(QUERIES.configState).toContain("pending_restart");
+    expect(QUERIES.configState).toContain("boot_val");
+    expect(QUERIES.configState).toContain("'shared_buffers'");
+    expect(QUERIES.configState).toContain("'effective_cache_size'");
+    // sourcefile / sourceline are masked below pg_read_all_settings and not needed
+    expect(QUERIES.configState).not.toContain("sourcefile");
+  });
+
+  test("fileSettings keeps basenames and name=setting only, and is probed with the rest", () => {
+    const q = QUERIES.fileSettings;
+    expect(q).toContain("regexp_replace(f.sourcefile, '^.*/', '')");
+    expect(q).toContain("regexp_replace(f.error");
+    expect(q).toContain("'<redacted>'");
+    expect(q).toContain("f.error is not null or s.pending_restart");
+    expect(q).toContain("limit 200");
+    expect(QUERIES.rolePrivileges).toContain("pg_show_all_file_settings()");
+  });
+
   test("connections split by backend_type (walsender not conflated with client)", () => {
     expect(QUERIES.connections).toContain("backend_type");
     expect(QUERIES.connections).toContain("group by state, backend_type");

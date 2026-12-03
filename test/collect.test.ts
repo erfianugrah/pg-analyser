@@ -989,6 +989,99 @@ describe("sqlPrivileges (non-superuser --db-url, e.g. the postgres role)", () =>
     await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: readonly });
     expect(seen.some((q) => /has_function_privilege/.test(q))).toBe(false);
   });
+
+  // work-pg-analyser#56: pg_file_settings is superuser-only by default; a
+  // pg_monitor role has SELECT on the view but not EXECUTE on the function.
+  test("denied pg_file_settings -> fileSettings not attempted, configState still read, ONE note", async () => {
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        if (q === QUERIES.rolePrivileges)
+          return [
+            {
+              role: "monitor",
+              superuser: false,
+              hba_rules: true,
+              read_file: true,
+              file_settings: false,
+            },
+          ];
+        if (q === QUERIES.configState)
+          return [
+            {
+              name: "work_mem",
+              setting: "4096",
+              unit: "kB",
+              source: "default",
+              boot_val: "4096",
+              pending_restart: false,
+              context: "user",
+            },
+          ];
+        if (/pg_file_settings/.test(q)) throw new Error("permission denied for function");
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(seen.some((q) => q === QUERIES.fileSettings)).toBe(false);
+    expect(seen.some((q) => q === QUERIES.configState)).toBe(true);
+    expect(a.sql.fileSettings).toEqual([]);
+    expect(a.sql.configState).toHaveLength(1);
+    const notes = a.errors.filter((e) => e.source === "sqlPrivileges");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.message).toContain("pg_file_settings");
+    expect(a.errors.some((e) => e.source === "sql:fileSettings")).toBe(false);
+  });
+
+  test("granted pg_file_settings -> fileSettings is read into the analysis, no privileges note", async () => {
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (q === QUERIES.rolePrivileges)
+          return [
+            {
+              role: "supabase_admin",
+              superuser: true,
+              hba_rules: true,
+              read_file: true,
+              file_settings: true,
+            },
+          ];
+        if (q === QUERIES.fileSettings)
+          return [
+            {
+              seqno: 13,
+              file: "sized.conf",
+              line: 13,
+              name: null,
+              setting: null,
+              applied: false,
+              error: "syntax error",
+            },
+          ];
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.sql.fileSettings).toHaveLength(1);
+    expect(a.errors.some((e) => e.source === "sqlPrivileges")).toBe(false);
+  });
+
+  test("read-only (PAT) tier reads configState but never fileSettings", async () => {
+    const seen: string[] = [];
+    const readonly = {
+      source: "read-only" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        return [];
+      },
+    };
+    await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: readonly });
+    expect(seen.some((q) => q === QUERIES.configState)).toBe(true);
+    expect(seen.some((q) => q === QUERIES.fileSettings)).toBe(false);
+  });
 });
 
 describe("fetchDataApiUsage", () => {

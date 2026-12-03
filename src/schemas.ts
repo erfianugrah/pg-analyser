@@ -535,6 +535,13 @@ export const Analysis = z.object({
     // Host-based auth rules (pg_hba_file_rules) - the SQL proxy for SSL
     // enforcement when the Management API ssl-enforcement plane is absent.
     hbaRules: SqlRows.default([]),
+    // Lost or pending configuration (work-pg-analyser#56). configState: pg_settings
+    // rows that are pending a restart or instance-sized, with source / boot_val
+    // (both tiers). fileSettings: pg_file_settings rows with an error or for a
+    // pending parameter (superuser tier only; empty on the PAT tier). Back-compat
+    // defaults: an older analysis.json lacks both, so the findings skip.
+    configState: SqlRows.default([]),
+    fileSettings: SqlRows.default([]),
     // Auth adoption (auth schema) + scheduled-job health (pg_cron). SQL-derived
     // so both modes get them; defaulted for back-compat.
     authAudit: SqlRows.default([]),

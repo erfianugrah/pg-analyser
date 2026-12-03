@@ -1,4 +1,5 @@
 import { NON_APP_SCHEMAS_SQL } from "./appschema.ts";
+import { SIZED_PARAMS } from "./configstate.ts";
 import { managedRoleSql } from "./managedroles.ts";
 
 /**
@@ -277,6 +278,45 @@ export const QUERIES = {
       'hot_standby_feedback'
     )
     order by name`,
+
+  // Lost or pending configuration (work-pg-analyser#56, src/configstate.ts).
+  // Both tiers: pending_restart is visible to every role (guc_funcs.c fills it
+  // without a privilege check), as are source / boot_val / context; only
+  // sourcefile and sourceline are masked below pg_read_all_settings, and this
+  // does not select them. The instance-sized parameters come with their stock
+  // value (boot_val, same unit as setting) so the finding can say what they fell
+  // back to.
+  configState: /* sql */ `
+    select name, setting, unit, source, boot_val, pending_restart, context
+    from pg_settings
+    where pending_restart
+       or name in (${SIZED_PARAMS.map((n) => `'${n}'`).join(", ")})
+    order by name`,
+
+  // Superuser tier only (pg_file_settings is superuser-readable by default;
+  // gated on rolePrivileges.file_settings like hbaRules). Rows with an error,
+  // plus every entry of a parameter that is pending a restart (the last entry
+  // in seqno order is what the next start loads). file is the basename and the
+  // quoted path inside an error message is cut to its basename, so no
+  // directory layout leaves the database; the value of a parameter whose name
+  // suggests a credential or a command line is not copied.
+  fileSettings: /* sql */ `
+    select
+      f.seqno,
+      regexp_replace(f.sourcefile, '^.*/', '') as file,
+      f.sourceline as line,
+      f.name,
+      case
+        when f.name ~* '(conninfo|password|passphrase|command|secret|token|_key)' then '<redacted>'
+        else f.setting
+      end as setting,
+      f.applied,
+      regexp_replace(f.error, '"[^"]*/', '"', 'g') as error
+    from pg_file_settings f
+    left join pg_settings s on s.name = lower(f.name)
+    where f.error is not null or s.pending_restart
+    order by f.seqno
+    limit 200`,
 
   // Role-scoped GUC overrides (pg_roles.rolconfig). Both runners can read
   // pg_roles. Used by lock_forensics to check whether a migration role sets a
@@ -1340,13 +1380,16 @@ export const QUERIES = {
   // need more than pg_monitor. A `postgres`-role connstring (not a true
   // superuser on hosted Supabase) can list the log directory and read pg_ls_waldir (pg_monitor) but
   // is denied pg_hba_file_rules and pg_read_file (42501). has_function_privilege
-  // is true for a superuser, so supabase_admin passes both.
+  // is true for a superuser, so supabase_admin passes all three (pg_file_settings
+  // is a view over pg_show_all_file_settings(); a pg_monitor role has SELECT on
+  // the view but not EXECUTE on the function, checked on 17.11).
   rolePrivileges: /* sql */ `
     select
       current_user as role,
       (select rolsuper from pg_roles where rolname = current_user) as superuser,
       has_function_privilege('pg_catalog.pg_hba_file_rules()', 'execute') as hba_rules,
-      has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'execute') as read_file`,
+      has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'execute') as read_file,
+      has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'execute') as file_settings`,
 
   hbaRules: /* sql */ `
     select

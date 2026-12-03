@@ -678,6 +678,8 @@ function emptyAnalysis(): Analysis {
       roleConfig: [],
       privilegedRoles: [],
       extensionAnonTables: [],
+      configState: [],
+      fileSettings: [],
       longRunning: [],
       locks: [],
       blocking: [],

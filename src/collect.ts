@@ -223,17 +223,22 @@ export async function collect(
   // true, so an unexpected catalogue keeps the old attempt-and-note behaviour.
   let canHbaRules = true;
   let canReadFile = true;
+  let canFileSettings = true;
   if (sqlServing && runner.source === "superuser") {
     try {
       const row = (await runner.run(QUERIES.rolePrivileges))[0];
       if (row) {
         canHbaRules = row.hba_rules !== false;
         canReadFile = row.read_file !== false;
-        if (!canHbaRules || !canReadFile) {
+        canFileSettings = row.file_settings !== false;
+        if (!canHbaRules || !canReadFile || !canFileSettings) {
           const skipped = [
             !canHbaRules ? "the pg_hba weak-auth check (pg_hba_file_rules)" : null,
             !canReadFile
               ? "server-log reads (lock waves, freeze and restart history; pg_read_file)"
+              : null,
+            !canFileSettings
+              ? "the configuration-file check (pg_file_settings: file errors and pending values)"
               : null,
           ].filter(Boolean);
           errors.push({
@@ -341,6 +346,8 @@ export async function collect(
     walArchiving,
     checksumFailures,
     hbaRules,
+    fileSettings,
+    configState,
     walDirSize,
     authAudit,
     authMfa,
@@ -435,6 +442,11 @@ export async function collect(
     // read-only user is denied it (42501). Only attempt it on the superuser
     // SQL tier - otherwise it warns + records a note on every PAT run.
     runner.source === "superuser" && canHbaRules ? sql("hbaRules") : Promise.resolve([]),
+    // pg_file_settings is superuser-only by default (docs, view-pg-file-settings):
+    // same gate as hbaRules, including the rolePrivileges probe. configState
+    // (pg_settings) needs no privilege and runs in both modes.
+    runner.source === "superuser" && canFileSettings ? sql("fileSettings") : Promise.resolve([]),
+    sql("configState"),
     // pg_ls_waldir() needs superuser / pg_monitor; the PAT read-only user lacks
     // it. Gate to the superuser tier so it never warns on a PAT run. (sql()
     // already no-ops when the preflight found the DB not accepting connections.)
@@ -1214,6 +1226,8 @@ export async function collect(
       amcheckIndex,
       amcheckHeap,
       hbaRules,
+      fileSettings,
+      configState,
       authAudit,
       authMfa,
       cronJobs,

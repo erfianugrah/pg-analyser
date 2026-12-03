@@ -351,6 +351,16 @@ export const THRESHOLDS = {
   churnMinLiveRows: 10_000,
   churnMinBytes: 8 * 1024 * 1024,
   churnMinTotalWrites: 1_000_000,
+  /** config_sized_params_default: the instance counts as "large enough to have
+   * been sized" at this estimated RAM (shared_buffers x 4, the estimate the
+   * other config findings use); 8 GB is where maintenance_work_mem_low starts
+   * too. The stock values are sized for a small machine (docs: effective_cache_size
+   * 4GB, work_mem 4MB, maintenance_work_mem 64MB, max_wal_size 1GB). At least this
+   * many of the ten counted parameters at their boot_val together is a cluster;
+   * one or two (random_page_cost and checkpoint_completion_target are often left
+   * alone) are not. */
+  sizedDefaultsMinRamGb: 8,
+  sizedDefaultsMinParams: 3,
 } as const;
 
 export type Plane =
@@ -1442,6 +1452,76 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "Set checkpoint_completion_target to 0.9 so checkpoint writes are paced across the interval instead of flushed in a burst. On hosted Supabase it already defaults to 0.9, so this mainly applies to self-hosted / --db-url targets.",
     docUrl:
       "https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-CHECKPOINT-COMPLETION-TARGET",
+    reviewed: R,
+  },
+  config_pending_restart: {
+    id: "config_pending_restart",
+    plane: "Config",
+    sql: "-- what is waiting for a restart (any role can read this):\nSELECT name, setting, unit, source, boot_val FROM pg_settings WHERE pending_restart;\n-- superuser: what the files hold now (the last row per name wins; a NULL name with\n-- 'cannot be changed without restarting the server' means the parameter left every file):\nSELECT sourcefile, sourceline, name, setting, applied, error FROM pg_file_settings\nWHERE error IS NOT NULL OR name IN ('<parameter>') ORDER BY seqno;",
+    howToVerify:
+      "After the files hold the values you want and the server has reloaded (SELECT pg_reload_conf()), SELECT name FROM pg_settings WHERE pending_restart returns no rows; or, once the restart is done, the running value in pg_settings matches the file.",
+    whyItMatters:
+      "A parameter that only takes effect at server start keeps its running value after a reload, so a changed or emptied configuration file is invisible until the next restart - a deploy, a failover, a compute resize or a crash - which then starts the server with whatever the files hold. When that is lower than what the instance runs on (shared_buffers, max_connections), the restart brings it up undersized.",
+    remediation:
+      "Decide whether the pending change is intended before anything restarts the server. If it is, schedule the restart for a quiet window. If it is not, put the previous values back in the files (or ALTER SYSTEM RESET <parameter>), reload, and confirm pending_restart is false. On a managed platform where the provider owns the generated configuration, open a support ticket with the parameter list instead of editing, and hold restarts and compute changes until it is resolved.",
+    docUrl: "https://www.postgresql.org/docs/current/view-pg-settings.html",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "Setting Parameters: which parameters need a restart",
+        url: `${PG}config-setting.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "pg_file_settings",
+        url: `${PG}view-pg-file-settings.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  config_file_errors: {
+    id: "config_file_errors",
+    plane: "Config",
+    sql: "-- superuser only (pg_file_settings is superuser-readable by default):\nSELECT sourcefile, sourceline, name, setting, applied, error FROM pg_file_settings\nWHERE error IS NOT NULL ORDER BY seqno;\n-- the server log carries the same message with the full path:\n-- 'configuration file \"...\" contains errors; no changes were applied'",
+    howToVerify:
+      "Fix the line, then SELECT pg_reload_conf(); the pg_file_settings query returns no error rows and the log shows no 'contains errors' line for that reload.",
+    whyItMatters:
+      "A syntax error, an unrecognized parameter name or an include file that cannot be opened stops the whole load: a reload applies nothing from any configuration file, so every later edit is ignored while the previous values stay in place, and the next restart refuses to start. A single invalid value is skipped on reload but fails the same restart.",
+    remediation:
+      "Correct or remove the line named in the evidence (and restore the include file if it cannot be opened), reload, and re-run pg_file_settings until no row has an error. Do not restart the server before it is clean. On a managed platform where the provider owns the files, open a support ticket with the file name and line.",
+    docUrl: "https://www.postgresql.org/docs/current/view-pg-file-settings.html",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "Setting Parameters: reloading and invalid settings",
+        url: `${PG}config-setting.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  config_sized_params_default: {
+    id: "config_sized_params_default",
+    plane: "Config",
+    sql: "-- instance-sized parameters against their stock value (boot_val):\nSELECT name, setting, unit, source, boot_val FROM pg_settings\nWHERE name IN ('effective_cache_size','work_mem','maintenance_work_mem','max_wal_size',\n  'random_page_cost','checkpoint_completion_target','max_parallel_workers_per_gather',\n  'max_parallel_workers','max_parallel_maintenance_workers','max_worker_processes')\nORDER BY name;",
+    howToVerify:
+      "Re-run the pg_settings query: the listed parameters should show the values sized for the instance (source 'configuration file' or the platform's), and pending_restart should be false everywhere.",
+    whyItMatters:
+      "Stock values are sized for a small machine: effective_cache_size 4GB, work_mem 4MB, maintenance_work_mem 64MB, max_wal_size 1GB, random_page_cost 4.0, 2 parallel workers per gather. On an instance with this much RAM they make the planner underestimate the cache and favour sequential scans, spill sorts and hashes to disk, slow vacuum and index builds, and checkpoint more often than needed. If the cause is a configuration file that stopped being read, shared_buffers and max_connections still look sized until a restart resets them too.",
+    remediation:
+      "Compare these values with the provider's sizing for the compute tier (the platform's documented values, or a sibling project on the same tier). On a managed platform open a support ticket naming the parameters, because the provider owns the generated configuration; do not restart the server or change the compute size until it is resolved if shared_buffers or max_connections shows a pending restart, since a restart would load the stock values for those as well. On self-managed Postgres, restore the include file or set the values with ALTER SYSTEM and reload; the planner and memory parameters here apply on reload.",
+    docUrl: "https://www.postgresql.org/docs/current/runtime-config-resource.html",
+    refs: [
+      {
+        tier: "mechanism",
+        label: "Query planning: effective_cache_size, random_page_cost",
+        url: `${PG}runtime-config-query.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "WAL: max_wal_size, checkpoint_completion_target",
+        url: `${PG}runtime-config-wal.html`,
+      },
+    ],
     reviewed: R,
   },
   auth_lookup_heavy: {

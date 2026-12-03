@@ -86,6 +86,8 @@ function base(): Analysis {
       visibilityMap: [],
       hotUpdates: [],
       tableChurn: [],
+      configState: [],
+      fileSettings: [],
       timeoutRisk: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],

@@ -1,5 +1,6 @@
 import { appRows, isAppSchema } from "./appschema.ts";
 import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
+import { configStateFindings } from "./configstate.ts";
 import { corruptionLogFindings } from "./corruptionlog.ts";
 import { dataApiFindings } from "./dataapi.ts";
 import { diskThroughputFinding } from "./diskthroughput.ts";
@@ -3924,6 +3925,9 @@ export function deriveFindings(a: Analysis): Finding[] {
 
   // Config tuning (static GUC sanity, from pgSettings - both modes).
   out.push(...configTuningFindings(a));
+  // Pending restarts, config-file errors and instance-sized parameters at stock
+  // values (work-pg-analyser#56); each skips on an analysis.json that predates its plane.
+  out.push(...configStateFindings(a));
   out.push(...lockForensicsFindings(a));
   out.push(...contentionEpisodeFindings(a));
   out.push(...liveLockContentionFindings(a));

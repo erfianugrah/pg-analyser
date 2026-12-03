@@ -73,6 +73,8 @@ function base(): Analysis {
       visibilityMap: [],
       hotUpdates: [],
       tableChurn: [],
+      configState: [],
+      fileSettings: [],
       timeoutRisk: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
@@ -5644,5 +5646,73 @@ describe("findings read the window of their own counter family (work-pg-analyser
     const f = deriveFindings(a).find((x) => x.heuristicId === "client_backend_writes_high");
     expect(f?.severity).toBe("low");
     expect(f?.evidence).toContain("shared I/O statistics have only accumulated");
+  });
+});
+
+describe("lost or pending configuration (work-pg-analyser#56)", () => {
+  const gs = (
+    name: string,
+    setting: string,
+    unit: string | null,
+    source: string,
+    boot_val: string,
+    pending_restart: boolean,
+    context: string,
+  ): SqlRow => ({ name, setting, unit, source, boot_val, pending_restart, context });
+
+  test("an include file emptied after a reload: pending restart + sized parameters at stock reach deriveFindings", () => {
+    const a = base();
+    a.sql.configState = [
+      gs("shared_buffers", "524288", "8kB", "configuration file", "16384", true, "postmaster"),
+      gs("max_connections", "240", null, "configuration file", "100", true, "postmaster"),
+      gs("effective_cache_size", "524288", "8kB", "default", "524288", false, "user"),
+      gs("work_mem", "4096", "kB", "default", "4096", false, "user"),
+      gs("maintenance_work_mem", "65536", "kB", "default", "65536", false, "user"),
+      gs("random_page_cost", "4", null, "default", "4", false, "user"),
+    ];
+    a.sql.fileSettings = [
+      {
+        seqno: 2,
+        file: "postgresql.conf",
+        line: 65,
+        name: "max_connections",
+        setting: "100",
+        applied: false,
+        error: "setting could not be applied",
+      },
+      {
+        seqno: 3,
+        file: "postgresql.conf",
+        line: 129,
+        name: "shared_buffers",
+        setting: "128MB",
+        applied: false,
+        error: "setting could not be applied",
+      },
+    ];
+    const f = deriveFindings(a);
+    const pending = f.find((x) => x.heuristicId === "config_pending_restart");
+    expect(pending?.severity).toBe("med");
+    expect(pending?.title).toContain("lowers shared_buffers (4GB -> 128MB)");
+    const sized = f.find((x) => x.heuristicId === "config_sized_params_default");
+    expect(sized?.title).toBe("4 instance-sized parameters are at stock defaults");
+    // the pending restart rows are not also reported as broken files
+    expect(f.some((x) => x.heuristicId === "config_file_errors")).toBe(false);
+  });
+
+  test("an analysis.json from before the planes parses and the findings skip", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.configState;
+    delete raw.sql.fileSettings;
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.configState).toEqual([]);
+    expect(a.sql.fileSettings).toEqual([]);
+    const f = deriveFindings(a);
+    for (const id of [
+      "config_pending_restart",
+      "config_file_errors",
+      "config_sized_params_default",
+    ])
+      expect(f.some((x) => x.heuristicId === id)).toBe(false);
   });
 });

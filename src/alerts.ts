@@ -511,6 +511,18 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   statement_timeout_off: { clause: "no-metric", why: "pg_settings values, not a metric family" },
   track_io_timing_off: { clause: "no-metric", why: "pg_settings values, not a metric family" },
   work_mem_blast: { clause: "no-metric", why: "pg_settings values, not a metric family" },
+  config_pending_restart: {
+    clause: "no-metric",
+    why: "pg_settings.pending_restart plus pg_file_settings; the corpus has no pending-restart family",
+  },
+  config_file_errors: {
+    clause: "no-metric",
+    why: "pg_file_settings (superuser SQL); no metric family",
+  },
+  config_sized_params_default: {
+    clause: "no-metric",
+    why: "pg_settings source and boot_val; the corpus has no per-parameter family for these",
+  },
   // --- Auth plane ---
   auth_anonymous_users: {
     clause: "no-metric",
