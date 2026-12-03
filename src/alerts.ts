@@ -676,6 +676,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "server-log parse; no metric family",
   },
+  collation_version_mismatch: {
+    clause: "no-metric",
+    why: "pg_database and pg_collation catalog SQL plus a server-log parse; no metric family",
+  },
   public_bucket: { clause: "no-metric", why: "storage buckets API plane; no metric family" },
   unlogged_table: { clause: "no-metric", why: "pg_class persistence SQL; no metric family" },
   // --- Connections ---------------------------------------------------------

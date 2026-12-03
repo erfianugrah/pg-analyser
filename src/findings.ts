@@ -1,5 +1,6 @@
 import { appRows, isAppSchema } from "./appschema.ts";
 import { bloatRewriteNote, bloatToastNote } from "./bloatnote.ts";
+import { collationFinding } from "./collation.ts";
 import { configStateFindings } from "./configstate.ts";
 import { corruptionLogFindings } from "./corruptionlog.ts";
 import { dataApiFindings } from "./dataapi.ts";
@@ -3966,6 +3967,10 @@ export function deriveFindings(a: Analysis): Finding[] {
   out.push(...lockWaveFindings(a));
   out.push(...restartLogFindings(a));
   out.push(...corruptionLogFindings(a));
+  // Collation version drift (work-pg-analyser#52): recorded vs actual collation
+  // version, dependent indexes, log warnings (see collation.ts).
+  const collation = collationFinding(a);
+  if (collation) out.push(collation);
 
   // Security config (auth / network / SSL) - pg-analyser-original Security findings.
   out.push(...securityConfigFindings(a));

@@ -397,6 +397,13 @@ export const THRESHOLDS = {
   sizeGapMinFrac: 0.1,
   sizeGapMedBytes: 10 * 1024 ** 3,
   sizeGapMedFrac: 0.3,
+  /** collation_version_mismatch: dependent index names listed in the evidence. */
+  collationSampleIndexes: 5,
+  /** collation_version_mismatch: server-log warning lines needed before the log
+   * alone is a finding. One is enough: every new connection to a mismatched
+   * database logs one, so a line is an event that happened, and the grade is
+   * low whatever the count (it counts connections, not drift events). */
+  collationLogMinLines: 1,
 } as const;
 
 export type Plane =
@@ -1427,6 +1434,36 @@ export const HEURISTICS: Record<string, Heuristic> = {
         tier: "fix",
         label: "Supabase backups / PITR",
         url: "https://supabase.com/docs/guides/platform/backups",
+      },
+    ],
+    reviewed: R,
+  },
+  collation_version_mismatch: {
+    id: "collation_version_mismatch",
+    plane: "Storage",
+    sql: `-- which databases and collation objects record a version the OS no longer provides (PG15+):\nSELECT datname, datcollversion, pg_database_collation_actual_version(oid) FROM pg_database;\nSELECT collname, collversion, pg_collation_actual_version(oid) FROM pg_collation\nWHERE collversion IS NOT NULL AND collversion IS DISTINCT FROM pg_collation_actual_version(oid);\n-- 1. verify every B-tree index on the database default collation (run in each affected database;\n--    CREATE EXTENSION amcheck first; objects on a named collation: the pg_depend query on the\n--    ALTER COLLATION page lists them):\nDO $$ DECLARE r record; BEGIN\n  FOR r IN SELECT i.indexrelid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid\n    JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_am am ON am.oid = c.relam\n    WHERE am.amname = 'btree' AND i.indisvalid AND i.indisready AND c.relpersistence <> 't'\n      AND 100 = ANY (i.indcollation::oid[]) AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')\n  LOOP\n    BEGIN PERFORM bt_index_check(r.indexrelid);\n    EXCEPTION WHEN OTHERS THEN RAISE WARNING 'out of order: % (%)', r.indexrelid::regclass, SQLERRM; END;\n  END LOOP;\nEND $$;\n-- 2. rebuild what failed (or every dependent index if you cannot verify):\nREINDEX INDEX CONCURRENTLY <schema>.<index>;\n-- 3. only then record the new version (this does not rebuild or check anything):\nALTER DATABASE <db> REFRESH COLLATION VERSION;\nALTER COLLATION <schema>."<collation>" REFRESH VERSION;`,
+    howToVerify:
+      "Reconnect: no 'collation version mismatch' WARNING appears, pg_database.datcollversion equals pg_database_collation_actual_version(oid) for the database, and the pg_collation query above returns no row. Before the REFRESH, bt_index_check completed without error on every dependent B-tree index (or the failing ones were rebuilt and re-checked).",
+    whyItMatters:
+      "Postgres records the collation version when a database or collation object is created and compares it with the C library's or ICU's version when a session connects and when a collation is first used. A B-tree index over text is stored in the sort order of the library that built it. When that order changes (an OS or image upgrade, a restore onto a newer image, a replica on another image than its primary, a move between CPU architectures), such an index no longer matches the order the library computes now: lookups can miss rows, a unique index can accept duplicates, and scans can raise XX001 data_corrupted or XX002 index_corrupted. The recorded version is only a proxy for the order: for libc collations it is the C library's version, and many library upgrades leave a locale's order unchanged, so a mismatch can be metadata-only. amcheck's bt_index_check tells the cases apart by checking the stored order against the library's current one; a clean result means the keys are consistent now, not that the collation is unchanged.",
+    remediation:
+      "1. Verify, do not assume: run bt_index_check on each dependent B-tree index (the SQL above does it for the database default collation; objects on a named collation come from the pg_depend query on the ALTER COLLATION page). CREATE EXTENSION amcheck needs a role allowed to create it - on Supabase amcheck is bundled but not in supautils.privileged_extensions, so only supabase_admin can; pg-analyser --amcheck checks only the 100 biggest application B-tree indexes. bt_index_parent_check is the more thorough variant but blocks writes and cannot run on a hot standby. 2. Rebuild the indexes that failed, or all dependent ones when you cannot verify: REINDEX INDEX CONCURRENTLY schema.index. A unique index whose rows violate uniqueness fails to rebuild and leaves an invalid _ccnew index: resolve the duplicates it names, DROP INDEX the invalid one, retry. 3. Only after that, record the new version: ALTER DATABASE name REFRESH COLLATION VERSION and ALTER COLLATION schema.name REFRESH VERSION. REFRESH rewrites the recorded version and clears the warning; it does not check or rebuild anything. Catalogs and indexes are per database, so repeat the steps in each database that differs. If a replica runs another OS image than its primary, run the check on the replica too: sort-order differences between primary and standby generally only show there (amcheck documentation).",
+    docUrl: `${PG}sql-altercollation.html`,
+    refs: [
+      {
+        tier: "fix",
+        label: "REINDEX (CONCURRENTLY, unique violations)",
+        url: `${PG}sql-reindex.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "amcheck: bt_index_check and collation changes",
+        url: `${PG}amcheck.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "Collation support",
+        url: `${PG}collation.html`,
       },
     ],
     reviewed: R,

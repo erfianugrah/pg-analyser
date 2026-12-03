@@ -2112,6 +2112,112 @@ export const QUERIES = {
     order by writes_per_row desc
     limit 20`,
 
+  // Collation version drift (work-pg-analyser#52), PG15+ only: datcollversion
+  // and pg_database_collation_actual_version() do not exist on PG14 (verified:
+  // 'column datcollversion does not exist' on 14.25). One row per database,
+  // templates included: template0 records NO version (NULL) on a stock
+  // Debian-based image, so NULL recorded means "not tracked", never a
+  // mismatch. datlocale (PG17+) / daticulocale (PG15-16) are read through
+  // to_jsonb so one text works on every version. is_current + in_recovery
+  // keep the evidence honest: the dependent-index planes below read only the
+  // connected database, and on a standby the recorded version came from the
+  // primary.
+  collationDatabases: /* sql */ `
+    select
+      d.datname as database,
+      d.datname = current_database() as is_current,
+      d.datlocprovider::text as provider,
+      coalesce(to_jsonb(d) ->> 'datlocale', to_jsonb(d) ->> 'daticulocale', d.datcollate) as locale,
+      d.datcollversion as recorded,
+      pg_database_collation_actual_version(d.oid) as actual,
+      pg_is_in_recovery() as in_recovery
+    from pg_database d
+    order by d.datname`,
+
+  // Collation OBJECTS of the connected database whose recorded version differs
+  // from the one the OS or ICU provides now, with what depends on each. A NULL
+  // recorded version is skipped: the server itself warns only when one is
+  // recorded (pg_locale.c), and PG17 reports a version for the 'default'
+  // pseudo-collation (oid 100) whose recorded version is always NULL - a bare
+  // IS DISTINCT FROM would flag it on every PG17 server. An ICU library change
+  // flags every ICU collation (806 on a Debian image), so rows are ordered by
+  // dependents and capped; total_mismatched / total_with_dependents are window
+  // counts taken before the cap. pg_depend rows with refclassid pg_collation:
+  // indexes depend on the collations of their key columns (objsubid 0), tables
+  // on their columns' (objid = table); indexes on the DATABASE DEFAULT
+  // collation have no row at all (see collationDefaultIndexes).
+  collationObjects: /* sql */ `
+    with mism as (
+      select c.oid,
+             n.nspname || '.' || c.collname as collation,
+             c.collprovider::text as provider,
+             c.collversion as recorded,
+             pg_collation_actual_version(c.oid) as actual
+      from pg_collation c
+      join pg_namespace n on n.oid = c.collnamespace
+      where c.collversion is not null
+        and c.collversion is distinct from pg_collation_actual_version(c.oid)
+    )
+    select
+      m.collation, m.provider, m.recorded, m.actual,
+      x.indexes, x.btree_indexes, x.unique_indexes, x.other_objects, x.sample,
+      count(*) over () as total_mismatched,
+      count(*) filter (where x.indexes + x.other_objects > 0) over () as total_with_dependents
+    from mism m
+    cross join lateral (
+      select
+        count(*) filter (where c.relkind in ('i', 'I')) as indexes,
+        count(*) filter (where c.relkind in ('i', 'I') and am.amname = 'btree') as btree_indexes,
+        count(*) filter (where c.relkind in ('i', 'I') and ix.indisunique) as unique_indexes,
+        count(*) filter (where c.relkind is null or c.relkind not in ('i', 'I')) as other_objects,
+        array_to_string((array_agg(cn.nspname || '.' || c.relname
+          order by (am.amname = 'btree') desc, cn.nspname, c.relname)
+          filter (where c.relkind in ('i', 'I')))[1:5], ', ') as sample
+      from (
+        select distinct d.classid, d.objid
+        from pg_depend d
+        where d.refclassid = 'pg_collation'::regclass and d.refobjid = m.oid
+      ) dd
+      left join pg_class c on dd.classid = 'pg_class'::regclass and c.oid = dd.objid
+      left join pg_namespace cn on cn.oid = c.relnamespace
+      left join pg_index ix on ix.indexrelid = c.oid
+      left join pg_am am on am.oid = c.relam
+    ) x
+    order by x.btree_indexes desc, x.indexes desc, x.other_objects desc, m.collation
+    limit 25`,
+
+  // Indexes whose key columns use the DATABASE DEFAULT collation (oid 100):
+  // they depend on datcollversion, and pg_depend has no row for that (verified
+  // on PG17: an index on a default-collation text column has none, one on a
+  // COLLATE "en_US" column has one). pg_index.indcollation holds one collation
+  // per key column, 0 for a type that has none, so 100 = any(...) finds text
+  // keys and lower(text) expressions. Read only when the connected database's
+  // own version differs (collect.ts), because it prices every index of a large
+  // database. Managed schemas (auth, storage) are included on purpose: a
+  // unique index on auth.users.email is exactly what a changed sort order
+  // damages. B-tree first (the only method amcheck can verify), then by size.
+  // Partial-index predicates, CHECK constraints and range-partition bounds on
+  // text depend on the collation too and are not listed.
+  collationDefaultIndexes: /* sql */ `
+    select
+      n.nspname || '.' || c.relname as "index",
+      n.nspname || '.' || t.relname as "table",
+      am.amname as am,
+      i.indisunique as is_unique,
+      pg_relation_size(c.oid) as bytes,
+      count(*) over () as total,
+      count(*) filter (where am.amname = 'btree') over () as total_btree,
+      count(*) filter (where i.indisunique) over () as total_unique
+    from pg_index i
+    join pg_class c on c.oid = i.indexrelid
+    join pg_class t on t.oid = i.indrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    join pg_am am on am.oid = c.relam
+    where 100 = any (i.indcollation::oid[])
+      and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+    order by (am.amname = 'btree') desc, pg_relation_size(c.oid) desc
+    limit 25`,
+
   // Whether the PUBLIC pseudo-role can CREATE objects in schema public. grantee
   // 0 = PUBLIC in aclexplode. Modern Postgres (15+) revokes this by default, but
   // older / migrated / manually-granted databases still allow any role to create
@@ -2172,6 +2278,19 @@ export const RESTART_LINE_PATTERN =
  * parsed by stmttimeout.ts. Same text locklog.ts counts in the lock-wave tails. */
 export const TIMEOUT_CANCEL_PATTERN = "canceling statement due to statement timeout";
 
+/** The collation version warnings collation.ts counts. Texts are the same in
+ * REL_15 to REL_18 (postinit.c CheckMyDatabase, pg_locale.c
+ * pg_newlocale_from_collation): `database "x" has a collation version mismatch`
+ * (WARNING), `collation "x" has version mismatch` (WARNING) and the two "has no
+ * actual (collation) version, but a version was recorded" lines. The DETAIL
+ * line that carries the two versions is NOT fetched: the database-level warning
+ * is logged once per new connection to a mismatched database, and a second
+ * matching line per connection would double what crosses the wire on a busy
+ * server (the catalog planes carry the versions; a csvlog or jsonlog record
+ * holds the DETAIL on the same line anyway). */
+export const COLLATION_LINE_PATTERN =
+  "collation version mismatch|has version mismatch|has no actual (collation )?version";
+
 /**
  * The data-corruption signatures corruptionlog.ts counts (work-pg-analyser#55),
  * as one POSIX regex for the server-side filter: the message families (texts
@@ -2189,7 +2308,8 @@ export const CORRUPTION_LINE_PATTERN =
 
 /**
  * Filtered read of one window of a server-log file for restart lines,
- * statement-timeout cancellations and data-corruption signatures. Same
+ * statement-timeout cancellations, data-corruption signatures and collation
+ * version warnings. Same
  * allowlist and integer inlining as logTailQuery; the filter runs server-side
  * so only matching lines cross the wire (a 16 MB window returns a few KB).
  * A line split across two windows is lost - restart lines are a handful per
@@ -2199,7 +2319,7 @@ export function logGrepQuery(filename: string, offset: number, len: number): str
   const safe = filename.replace(/[^A-Za-z0-9._-]/g, "");
   const off = Math.max(0, Math.floor(offset));
   const n = Math.max(0, Math.floor(len));
-  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}|${CORRUPTION_LINE_PATTERN}'`;
+  return `select string_agg(l, E'\\n') as chunk from regexp_split_to_table(pg_read_file((select setting from pg_settings where name='log_directory') || '/' || '${safe}', ${off}, ${n}), E'\\n') as l where l ~ '${RESTART_LINE_PATTERN}|${TIMEOUT_CANCEL_PATTERN}|${CORRUPTION_LINE_PATTERN}|${COLLATION_LINE_PATTERN}'`;
 }
 
 /** Resolve relids (integer OIDs) to schema.table names in the same superuser session. */

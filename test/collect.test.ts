@@ -1215,3 +1215,156 @@ describe("serverMajor fallback (2026-12-01)", () => {
     expect(a.errors.some((e) => e.source === "sql:checkpointer")).toBe(false);
   });
 });
+
+describe("collation version drift planes (work-pg-analyser#52)", () => {
+  const t = () => fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+  const dbRows = (recorded: string) => [
+    {
+      database: "postgres",
+      is_current: true,
+      provider: "c",
+      locale: "en_US.utf8",
+      recorded,
+      actual: "2.36",
+      in_recovery: false,
+    },
+    {
+      database: "template0",
+      is_current: false,
+      provider: "c",
+      locale: "en_US.utf8",
+      recorded: null,
+      actual: "2.36",
+      in_recovery: false,
+    },
+  ];
+  const indexRows = [
+    {
+      index: "public.users_email_key",
+      table: "public.users",
+      am: "btree",
+      is_unique: true,
+      bytes: 1_000_000,
+      total: 1,
+      total_btree: 1,
+      total_unique: 1,
+    },
+  ];
+  const runnerFor = (major: string, recorded: string, seen: string[]) => ({
+    source: "superuser" as const,
+    run: async (q: string) => {
+      seen.push(q);
+      if (q === QUERIES.pgSettings) return [{ name: "server_version", setting: major }];
+      if (q === QUERIES.collationDatabases) return dbRows(recorded);
+      if (q === QUERIES.collationDefaultIndexes) return indexRows;
+      return [];
+    },
+  });
+
+  test("PG14 has no database-level version: neither collation plane is attempted", async () => {
+    const seen: string[] = [];
+    const a = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: runnerFor("14.25", "2.31", seen),
+    });
+    expect(seen).not.toContain(QUERIES.collationDatabases);
+    expect(seen).not.toContain(QUERIES.collationObjects);
+    expect(seen).not.toContain(QUERIES.collationDefaultIndexes);
+    expect(a.sql.collationDb).toEqual([]);
+    expect(a.errors.some((e) => e.source.includes("collation"))).toBe(false);
+  });
+
+  test("PG17 with matching versions reads the two cheap planes and skips the index plane", async () => {
+    const seen: string[] = [];
+    const a = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: runnerFor("17.6", "2.36", seen),
+    });
+    expect(seen).toContain(QUERIES.collationDatabases);
+    expect(seen).toContain(QUERIES.collationObjects);
+    expect(seen).not.toContain(QUERIES.collationDefaultIndexes);
+    expect(a.sql.collationDb).toHaveLength(2);
+    expect(a.sql.collationDefaultIndexes).toEqual([]);
+  });
+
+  test("a mismatch on the connected database reads the default-collation indexes", async () => {
+    const seen: string[] = [];
+    const a = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: runnerFor("17.6", "2.31", seen),
+    });
+    expect(seen).toContain(QUERIES.collationDefaultIndexes);
+    expect(a.sql.collationDefaultIndexes).toHaveLength(1);
+    const { deriveFindings } = await import("../src/findings.ts");
+    const f = deriveFindings(a).find((x) => x.heuristicId === "collation_version_mismatch");
+    expect(f?.severity).toBe("med");
+    expect(f?.title).toContain('database "postgres"');
+  });
+
+  test("a failing collation plane becomes a collection note, not a throw", async () => {
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        if (q === QUERIES.pgSettings) return [{ name: "server_version", setting: "17.6" }];
+        if (q === QUERIES.collationObjects) throw new Error("could not open collator for locale");
+        return [];
+      },
+    };
+    const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.errors.some((e) => e.source === "sql:collationObjects")).toBe(true);
+    expect(a.sql.collationObjects).toEqual([]);
+  });
+
+  const logRunner = (grep: string | null) => ({
+    source: "superuser" as const,
+    run: async (q: string) => {
+      if (/pg_ls_logdir\(\)/.test(q))
+        return [
+          {
+            node_addr: "10.0.0.7",
+            name: "postgresql.log",
+            size: 5000,
+            modification: "2026-12-03T05:50:00Z",
+          },
+        ];
+      if (/string_agg/.test(q)) return [{ chunk: grep }];
+      if (/^select pg_read_file/.test(q))
+        return [
+          {
+            chunk: [
+              '2026-12-03 05:48:08.018 UTC [131] WARNING:  database "app" has a collation version mismatch',
+              "2026-12-03 05:48:08.018 UTC [131] DETAIL:  The database was created using collation version 2.31, but the operating system provides version 2.36.",
+              "2026-12-03 05:48:08.018 UTC [131] STATEMENT:  select secret_value from vault",
+            ].join("\n"),
+          },
+        ];
+      return [];
+    },
+  });
+
+  test("the filtered log read supplies the collation counts, with no statement text", async () => {
+    const a = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: logRunner(
+        [
+          '2026-12-03 05:48:08.018 UTC [131] WARNING:  database "app" has a collation version mismatch',
+          '2026-12-03 05:48:08.071 UTC [138] WARNING:  database "app" has a collation version mismatch',
+          '2026-12-04 05:48:08.071 UTC [140] WARNING:  collation "en_US" has version mismatch',
+        ].join("\n"),
+      ),
+    });
+    expect(a.sql.collationLog?.coverage.method).toBe("grep");
+    expect(a.sql.collationLog?.databaseWarnings).toBe(2);
+    expect(a.sql.collationLog?.collationWarnings).toBe(1);
+    expect(JSON.stringify(a.sql.collationLog)).not.toContain("secret_value");
+  });
+
+  test("a filtered read that found no warning records a zero count with its coverage", async () => {
+    const a = await collect("ref", t(), "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: logRunner(null),
+    });
+    expect(a.sql.collationLog?.coverage.method).toBe("grep");
+    expect(a.sql.collationLog?.databaseWarnings).toBe(0);
+  });
+});

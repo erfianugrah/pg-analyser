@@ -76,6 +76,9 @@ function base(): Analysis {
       configState: [],
       fileSettings: [],
       timeoutRisk: [],
+      collationDb: [],
+      collationObjects: [],
+      collationDefaultIndexes: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],
@@ -113,6 +116,7 @@ function base(): Analysis {
       restartLog: null,
       timeoutLog: null,
       corruptionLog: null,
+      collationLog: null,
       dbSizeBytes: null,
       bloatExact: [],
       indexAdvisor: [],
@@ -5780,6 +5784,74 @@ describe("timeout headroom and write churn wiring (work-pg-analyser#46)", () => 
     expect(f.some((x) => x.heuristicId === "statement_timeout_headroom")).toBe(false);
     expect(f.some((x) => x.heuristicId === "statement_timeout_cancellations")).toBe(false);
     expect(f.some((x) => x.heuristicId === "table_write_churn")).toBe(false);
+  });
+});
+
+describe("collation version drift wiring (work-pg-analyser#52)", () => {
+  test("deriveFindings emits collation_version_mismatch from its planes", () => {
+    const a = base();
+    a.sql.collationDb = [
+      {
+        database: "postgres",
+        is_current: true,
+        provider: "c",
+        locale: "en_US.utf8",
+        recorded: "2.31",
+        actual: "2.36",
+        in_recovery: false,
+      },
+    ];
+    a.sql.collationDefaultIndexes = [
+      {
+        index: "public.users_email_key",
+        table: "public.users",
+        am: "btree",
+        is_unique: true,
+        bytes: 1_000_000,
+        total: 1,
+        total_btree: 1,
+        total_unique: 1,
+      },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "collation_version_mismatch");
+    expect(f?.severity).toBe("med");
+    expect(f?.remediation).toContain("REFRESH");
+    expect(f?.remediation).toContain("does not check or rebuild anything");
+    expect(f?.docUrl).toContain("sql-altercollation");
+  });
+
+  test("an analysis.json from before the planes parses and the finding skips", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    delete raw.sql.collationDb;
+    delete raw.sql.collationObjects;
+    delete raw.sql.collationDefaultIndexes;
+    delete raw.sql.collationLog;
+    const a = AnalysisSchema.parse(raw);
+    expect(a.sql.collationDb).toEqual([]);
+    expect(a.sql.collationObjects).toEqual([]);
+    expect(a.sql.collationDefaultIndexes).toEqual([]);
+    expect(a.sql.collationLog).toBeNull();
+    expect(deriveFindings(a).some((x) => x.heuristicId === "collation_version_mismatch")).toBe(
+      false,
+    );
+  });
+
+  test("a healthy server has no finding", () => {
+    const a = base();
+    a.sql.collationDb = [
+      {
+        database: "postgres",
+        is_current: true,
+        provider: "c",
+        locale: "en_US.utf8",
+        recorded: "2.36",
+        actual: "2.36",
+        in_recovery: false,
+      },
+    ];
+    expect(deriveFindings(a).some((x) => x.heuristicId === "collation_version_mismatch")).toBe(
+      false,
+    );
   });
 });
 

@@ -1,3 +1,4 @@
+import { currentDbFlagged, parseCollationLog } from "./collation.ts";
 import { detectEpisodes } from "./contention.ts";
 import { nameCorruptionRelations, parseCorruptionLog } from "./corruptionlog.ts";
 import { fetchDataApiUsage } from "./dataapi.ts";
@@ -667,6 +668,28 @@ export async function collect(
       )
     : [];
 
+  // Collation version drift (work-pg-analyser#52). pg_database.datcollversion
+  // and pg_database_collation_actual_version() exist from PG15 (PG14 errors
+  // with "column datcollversion does not exist"), so both planes wait for a
+  // known major >= 15 and stay empty below it. The default-collation index
+  // plane prices every index of the database, so it runs only when the
+  // connected database's own recorded version differs.
+  const collationDb =
+    serverMajor >= 15
+      ? await safe("sql:collationDb", () => runner.run(QUERIES.collationDatabases), [])
+      : [];
+  const collationObjects =
+    serverMajor >= 15
+      ? await safe("sql:collationObjects", () => runner.run(QUERIES.collationObjects), [])
+      : [];
+  const collationDefaultIndexes = currentDbFlagged(collationDb)
+    ? await safe(
+        "sql:collationDefaultIndexes",
+        () => runner.run(QUERIES.collationDefaultIndexes),
+        [],
+      )
+    : [];
+
   // index_advisor CREATE INDEX recommendations - run ONLY on the superuser tier
   // AND when index_advisor + its hypopg dependency are already installed. pg-analyser
   // never CREATEs them (a write), and the read-only PAT user can't exec the
@@ -944,6 +967,7 @@ export async function collect(
   let restartLog: Analysis["sql"]["restartLog"] = null;
   let timeoutLog: Analysis["sql"]["timeoutLog"] = null;
   let corruptionLog: Analysis["sql"]["corruptionLog"] = null;
+  let collationLog: Analysis["sql"]["collationLog"] = null;
   if (logProbe?.readable && probeRows.length > 0 && canReadFile) {
     const CHUNK = 4_000_000;
     const RUN_BUDGET = 20_000_000;
@@ -1013,6 +1037,11 @@ export async function collect(
           bytesScanned: total,
         });
         corruptionLog = parseCorruptionLog(text, {
+          method: "tail",
+          files: chunks.length,
+          bytesScanned: total,
+        });
+        collationLog = parseCollationLog(text, {
           method: "tail",
           files: chunks.length,
           bytesScanned: total,
@@ -1094,6 +1123,17 @@ export async function collect(
         days: [],
         codes: [],
         relations: [],
+        coverage: cov,
+      };
+      collationLog = parseCollationLog(parts.join("\n"), cov) ?? {
+        databaseWarnings: 0,
+        collationWarnings: 0,
+        noActualVersion: 0,
+        databases: [],
+        collations: [],
+        versions: [],
+        firstDay: null,
+        lastDay: null,
         coverage: cov,
       };
     }
@@ -1219,6 +1259,9 @@ export async function collect(
       hotUpdates,
       tableChurn,
       timeoutRisk,
+      collationDb,
+      collationObjects,
+      collationDefaultIndexes,
       publicSchemaCreate,
       secdefTriggerFns,
       replicationSlots,
@@ -1262,6 +1305,7 @@ export async function collect(
       restartLog,
       timeoutLog,
       corruptionLog,
+      collationLog,
     },
     metrics: { available: metricsText != null, samples },
     trends,

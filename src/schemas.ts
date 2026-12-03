@@ -473,6 +473,14 @@ export const Analysis = z.object({
     // an older analysis.json lacks both, so the findings skip.
     tableChurn: SqlRows.default([]),
     timeoutRisk: SqlRows.default([]),
+    // Collation version drift (work-pg-analyser#52), PG15+ only (empty below
+    // it and on an older analysis.json): every database's recorded vs actual
+    // collation version, collation objects whose recorded version differs, and
+    // the indexes on the database default collation (read only when the
+    // connected database differs). See collation.ts. Back-compat defaults.
+    collationDb: SqlRows.default([]),
+    collationObjects: SqlRows.default([]),
+    collationDefaultIndexes: SqlRows.default([]),
     // Whether the PUBLIC role can CREATE in schema public. Back-compat default.
     publicSchemaCreate: SqlRows.default([]),
     // SECURITY DEFINER trigger functions (excluded from the RPC-exec lints).
@@ -666,6 +674,37 @@ export const Analysis = z.object({
         codes: z.array(z.object({ code: z.string(), count: z.number() })),
         /** Relation named by the message or its vacuum CONTEXT; collect.ts adds the schema.table for file paths and TOAST tables. */
         relations: z.array(z.object({ name: z.string(), count: z.number() })),
+        coverage: z.object({
+          method: z.enum(["grep", "tail"]),
+          files: z.number().optional(),
+          bytesScanned: z.number().optional(),
+          truncated: z.boolean().optional(),
+        }),
+      })
+      .nullable()
+      .default(null),
+    // Collation version warnings counted from the same server-log read
+    // (collation.ts). Counts, database and collation names and version strings
+    // only - never log text. Every new connection to a mismatched database logs
+    // one database-level warning, so the counts are connections, not events.
+    collationLog: z
+      .object({
+        databaseWarnings: z.number(),
+        collationWarnings: z.number(),
+        /** "has no actual (collation) version, but a version was recorded" lines. */
+        noActualVersion: z.number(),
+        databases: z.array(z.object({ name: z.string(), count: z.number() })),
+        collations: z.array(z.object({ name: z.string(), count: z.number() })),
+        /** Distinct recorded/actual pairs from the DETAIL text, in order first seen, capped. */
+        versions: z.array(
+          z.object({
+            scope: z.enum(["database", "collation"]),
+            recorded: z.string(),
+            actual: z.string(),
+          }),
+        ),
+        firstDay: z.string().nullable(),
+        lastDay: z.string().nullable(),
         coverage: z.object({
           method: z.enum(["grep", "tail"]),
           files: z.number().optional(),
