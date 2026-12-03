@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Analysis, SqlRow } from "../src/schemas.ts";
 import {
+  fmtWindow,
   ioWindowDays,
   stmtCaveat,
   stmtWindowDays,
@@ -57,5 +58,14 @@ describe("per-family stats windows", () => {
     const c = tableCaveat(mk({ tableStatsResetAge: null, statsResetAge: "00:15:00" }));
     expect(c).toContain("pg_stat_database.stats_reset is unset");
     expect(c).toContain("pg_stat_statements");
+  });
+});
+
+describe("fmtWindow", () => {
+  test("minutes under an hour, hours under a day, days after", () => {
+    expect(fmtWindow(34 / 1440)).toBe("~34min");
+    expect(fmtWindow(0)).toBe("~1min");
+    expect(fmtWindow(5 / 24)).toBe("~5h");
+    expect(fmtWindow(2.34)).toBe("~2.3d");
   });
 });

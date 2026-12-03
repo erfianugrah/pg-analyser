@@ -102,6 +102,7 @@ function base(): Analysis {
       vectorIndexes: [],
       ioByBackend: [],
       bgwriter: [],
+      slru: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],
@@ -4748,6 +4749,57 @@ describe("restart history from the server log", () => {
     expect(f?.severity).toBe("med");
     expect(f?.title).toContain("no shutdown request");
     expect(deriveFindings(a).some((x) => x.heuristicId === "restart_shutdown_cut_off")).toBe(false);
+  });
+
+  test("a crash start carries the logged process, signal and command in its evidence", () => {
+    const a = base();
+    a.sql.restartLog = {
+      total: 2,
+      restarts: [
+        ev({
+          at: "2026-12-03 05:48:31",
+          stopAt: null,
+          stopMode: null,
+          shutdownCheckpoint: "none",
+          verdict: "crash",
+          crash: {
+            at: "2026-12-03 05:48:31",
+            process: "server process",
+            signal: 11,
+            signalName: "Segmentation fault",
+            exitCode: null,
+            kind: "walsender",
+            command: "START_REPLICATION",
+          },
+        }),
+        ev({
+          at: "2026-12-04 01:00:00",
+          stopAt: null,
+          stopMode: null,
+          shutdownCheckpoint: "none",
+          verdict: "crash",
+        }),
+      ],
+    };
+    const f = deriveFindings(a).find((x) => x.heuristicId === "restart_crash_recovery");
+    expect(f?.severity).toBe("med");
+    expect(f?.evidence).toContain(
+      "signal 11 (Segmentation fault) in a walsender, last reported command START_REPLICATION",
+    );
+    // the unattributed start is still listed
+    expect(f?.evidence).toContain("2026-12-04 01:00:00");
+  });
+
+  test("a restart summary from before crash attribution (no crash field) parses", () => {
+    const raw = JSON.parse(JSON.stringify(base()));
+    raw.sql.restartLog = {
+      total: 1,
+      restarts: [
+        ev({ stopAt: null, stopMode: null, shutdownCheckpoint: "none", verdict: "crash" }),
+      ],
+    };
+    const parsed = AnalysisSchema.parse(raw);
+    expect(parsed.sql.restartLog?.restarts[0]?.crash).toBeUndefined();
   });
 
   test("all-clean restarts are a positive, not a finding", () => {

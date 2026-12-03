@@ -652,6 +652,9 @@ export async function collect(
   const bgwriter = sqlServing
     ? await safe("sql:bgwriter", () => runner.run(QUERIES.bgwriter), [])
     : [];
+  // pg_stat_slru exists from PG13 (PG15 is the oldest supported here), is a
+  // plain view any role can read, and has no extension dependency.
+  const slru = sqlServing ? await safe("sql:slru", () => runner.run(QUERIES.slru), []) : [];
   // pg_stat_statements jit_* fields landed in PG15; the plane is pgss-based so
   // it goes through the schema-rewritten map like the other pgss planes.
   const jitTopStatements =
@@ -1235,6 +1238,7 @@ export async function collect(
       bloatExact,
       ioByBackend,
       bgwriter,
+      slru,
       jitTopStatements,
       checkpointer,
       indexStats,

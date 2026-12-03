@@ -276,7 +276,10 @@ export const QUERIES = {
       'vacuum_freeze_min_age', 'vacuum_freeze_table_age',
       'autovacuum_max_workers', 'autovacuum_naptime', 'autovacuum_vacuum_cost_delay',
       'autovacuum_vacuum_cost_limit',
-      'hot_standby_feedback'
+      'hot_standby_feedback',
+      -- MultiXact SLRU cache sizes (multixact_slru_misses evidence): server-start
+      -- settings that exist from PG17; PG16 and earlier have fixed sizes.
+      'multixact_member_buffers', 'multixact_offset_buffers'
     )
     order by name`,
 
@@ -1991,6 +1994,24 @@ export const QUERIES = {
       stats_reset::text as stats_reset
     from pg_stat_bgwriter`,
 
+  // SLRU cache counters (pg_stat_slru, PG13+; stats_reset per row). All rows,
+  // not only the MultiXact ones: the row NAMES differ by version (PG15-16
+  // MultiXactMember / MultiXactOffset, PG17+ multixact_member /
+  // multixact_offset; verified on 15.20 and 17.11 containers), so slru.ts
+  // matches them after lower-casing and dropping underscores. blks_read counts
+  // reads from the SLRU file (the OS cache included), blks_hit hits in the
+  // SLRU's own buffers (docs: monitoring-stats, pg_stat_slru).
+  slru: /* sql */ `
+    select
+      name,
+      blks_hit,
+      blks_read,
+      blks_zeroed,
+      blks_written,
+      stats_reset::text as stats_reset
+    from pg_stat_slru
+    order by name`,
+
   // Per-backend-type I/O (pg_stat_io, PG16+): who does the reads, writes and
   // fsyncs - client backends vs checkpointer vs bgwriter vs autovacuum. Time
   // columns are 0 unless track_io_timing is on (the config finding nudges
@@ -2270,9 +2291,11 @@ export function logTailQuery(filename: string, size: number, chunk: number): str
 }
 
 /** The stop/start lines restartlog.ts classifies (plus `checkpoint complete`,
- * which also gives the scan a dense timestamp trail for its coverage span). */
+ * which also gives the scan a dense timestamp trail for its coverage span) and
+ * the postmaster's child-exit lines it uses for crash attribution: the exit
+ * line (LogChildExit) and, in stderr format, its DETAIL line on the next one. */
 export const RESTART_LINE_PATTERN =
-  "shutdown request|checkpoint starting: shutdown|checkpoint complete|database system is shut down|database system was shut down at|shutdown was interrupted|database system was interrupted|not properly shut down";
+  "shutdown request|checkpoint starting: shutdown|checkpoint complete|database system is shut down|database system was shut down at|shutdown was interrupted|database system was interrupted|not properly shut down|was terminated by signal|exited with exit code|Failed process was running";
 
 /** The statement-timeout cancellation line (SQLSTATE 57014 query_canceled),
  * parsed by stmttimeout.ts. Same text locklog.ts counts in the lock-wave tails. */

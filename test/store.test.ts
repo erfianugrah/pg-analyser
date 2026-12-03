@@ -98,6 +98,7 @@ function makeAnalysis(opts: {
       vectorIndexes: [],
       ioByBackend: [],
       bgwriter: [],
+      slru: [],
       jitTopStatements: [],
       checkpointer: [],
       sequenceExhaustion: [],

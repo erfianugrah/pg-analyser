@@ -71,12 +71,13 @@ export function stmtWindowDays(a: Analysis): number | null {
   return parseIntervalDays(a.sql.statsResetAge);
 }
 
-/** Shared I/O window: collectedAt minus pg_stat_bgwriter.stats_reset. */
-export function ioWindowDays(a: Analysis): number | null {
-  const reset = a.sql.bgwriter?.[0]?.stats_reset;
+/** Days between a Postgres timestamptz text (a stats_reset, e.g.
+ * "2026-12-02 11:59:24.77+00") and the collection time; null when either is
+ * missing or unparseable, or the reset is in the future. */
+export function windowDaysSince(reset: unknown, collectedAt: unknown): number | null {
   if (reset == null) return null;
-  const at = Date.parse(String(a.meta?.collectedAt ?? ""));
-  // Postgres timestamptz text: "2026-12-02 11:59:24.77+00" -> ISO 8601
+  const at = Date.parse(String(collectedAt ?? ""));
+  // timestamptz text -> ISO 8601
   const iso = String(reset)
     .replace(" ", "T")
     .replace(/([+-]\d{2})$/, "$1:00");
@@ -85,8 +86,35 @@ export function ioWindowDays(a: Analysis): number | null {
   return (at - r) / 86_400_000;
 }
 
-/** "~5h" / "~2.3d" */
+/** Shared I/O window: collectedAt minus pg_stat_bgwriter.stats_reset. */
+export function ioWindowDays(a: Analysis): number | null {
+  return windowDaysSince(a.sql.bgwriter?.[0]?.stats_reset, a.meta?.collectedAt);
+}
+
+/** Which MultiXact cache a pg_stat_slru row is: PG15-16 name them
+ * "MultiXactMember" / "MultiXactOffset", PG17+ "multixact_member" /
+ * "multixact_offset" (verified on 15.20 and 17.11 containers), so compare
+ * lower-cased without underscores. null for every other SLRU. */
+export function slruKind(name: unknown): "member" | "offset" | null {
+  const n = String(name).toLowerCase().replace(/_/g, "");
+  return n === "multixactmember" ? "member" : n === "multixactoffset" ? "offset" : null;
+}
+
+/** pg_stat_slru window: the shorter of the two MultiXact rows' own windows
+ * (pg_stat_reset_slru resets one row at a time, so each carries its own
+ * stats_reset; the shorter is the conservative one for a caveat), null when
+ * neither has a stats_reset. */
+export function slruWindowDays(a: Analysis): number | null {
+  const days = (a.sql.slru ?? [])
+    .filter((r) => slruKind(r.name) != null)
+    .map((r) => windowDaysSince(r.stats_reset, a.meta?.collectedAt))
+    .filter((d): d is number => d != null);
+  return days.length ? Math.min(...days) : null;
+}
+
+/** "~40min" / "~5h" / "~2.3d" (under an hour, minutes: "~0h" says nothing). */
 export function fmtWindow(days: number): string {
+  if (days * 24 < 1) return `~${Math.max(1, Math.round(days * 1440))}min`;
   return days < 1 ? `~${Math.round(days * 24)}h` : `~${days.toFixed(1)}d`;
 }
 
@@ -107,6 +135,13 @@ export function stmtCaveat(a: Analysis): string | null {
   const d = stmtWindowDays(a);
   if (!short(d)) return null;
   return `Low confidence: pg_stat_statements has only accumulated for ${fmtWindow(d)} ${tail}`;
+}
+
+/** Low-confidence caveat for findings built on pg_stat_slru, or null. */
+export function slruCaveat(a: Analysis): string | null {
+  const d = slruWindowDays(a);
+  if (!short(d)) return null;
+  return `Low confidence: pg_stat_slru has only accumulated for ${fmtWindow(d)} ${tail}`;
 }
 
 /** Low-confidence caveat for findings built on pg_stat_io / pg_stat_bgwriter, or null. */

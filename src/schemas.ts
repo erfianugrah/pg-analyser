@@ -428,6 +428,9 @@ export const Analysis = z.object({
     ioByBackend: SqlRows.default([]),
     // pg_stat_bgwriter (buffers_clean, maxwritten_clean, buffers_alloc). Back-compat default.
     bgwriter: SqlRows.default([]),
+    // pg_stat_slru (PG13+): per-SLRU hit/read/zeroed counters, each row with its
+    // own stats_reset; multixact_slru_misses reads the two MultiXact rows.
+    slru: SqlRows.default([]),
     jitTopStatements: SqlRows.default([]),
     checkpointer: SqlRows.default([]),
     indexStats: SqlRows,
@@ -734,6 +737,19 @@ export const Analysis = z.object({
               "stop_cut_off_recovered",
               "crash",
             ]),
+            // The child-exit line the postmaster logged just before this start
+            // (restartlog.ts CrashCause); absent on older analysis.json.
+            crash: z
+              .object({
+                at: z.string(),
+                process: z.string(),
+                signal: z.number().nullable(),
+                signalName: z.string().nullable(),
+                exitCode: z.number().nullable(),
+                kind: z.string(),
+                command: z.string().nullable(),
+              })
+              .optional(),
           }),
         ),
         // UTC span of the matched lines, and what the scan read: a filtered

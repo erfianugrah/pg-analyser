@@ -22,10 +22,12 @@ import {
   sessionTimeoutFinding,
 } from "./maintsignals.ts";
 import { minorsBehind } from "./pgversions.ts";
+import { crashAttribution } from "./restartlog.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
 import type { Analysis, SqlRow } from "./schemas.ts";
 import { rewriteHeadroom, sizeGapFinding } from "./sizegap.ts";
+import { multixactSlruFinding } from "./slru.ts";
 import {
   fmtWindow,
   ioCaveat,
@@ -669,7 +671,7 @@ export function restartLogFindings(a: Analysis): Finding[] {
         .map((r) => r.at)
         .join(
           ", ",
-        )} logged 'not properly shut down' / 'was interrupted' with no shutdown request in the preceding 30 minutes of the scanned text. Either the server process died (a backend crash, the OOM killer) or the stop was logged in a file older than the scan.${resetNote}${scanned}`,
+        )} logged 'not properly shut down' / 'was interrupted' with no shutdown request in the preceding 30 minutes of the scanned text. Either the server process died (a backend crash, the OOM killer) or the stop was logged in a file older than the scan.${crashAttribution(crash)}${resetNote}${scanned}`,
       anchor: "#infra",
       ...meta("restart_crash_recovery"),
     });
@@ -1522,6 +1524,9 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Client backends writing shared-buffer relation blocks themselves (pg_stat_io).
   const clientWrites = clientWriteFinding(a, ioCaveat(a));
   if (clientWrites) out.push(clientWrites);
+  // MultiXact SLRU cache misses (pg_stat_slru), with its own stats window.
+  const mxSlru = multixactSlruFinding(a);
+  if (mxSlru) out.push(mxSlru);
   // Statements near (or past) their effective statement_timeout, and rows
   // rewritten many times over (work-pg-analyser#46); both live in their own
   // modules and skip on an analysis.json that predates the planes.

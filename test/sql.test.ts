@@ -4,6 +4,7 @@ import {
   logTailQuery,
   PGSS_KEYS,
   QUERIES,
+  RESTART_LINE_PATTERN,
   relationNamesQuery,
   withPgssSchema,
 } from "../src/sql.ts";
@@ -79,6 +80,20 @@ describe("perf query set is read-only", () => {
     expect(QUERIES.ioByBackend18).toContain("as rel_normal_write_blocks");
     // a row with no backend of a type must not sort NULL first
     expect(QUERIES.ioByBackend).toContain("coalesce(sum(read_time), 0)");
+  });
+
+  test("slru reads pg_stat_slru, the view every supported version has", () => {
+    expect(QUERIES.slru).toContain("pg_stat_slru");
+    for (const col of ["blks_hit", "blks_read", "blks_zeroed", "stats_reset"])
+      expect(QUERIES.slru).toContain(col);
+    // PG15-16 name the rows MultiXactMember/Offset, PG17+ multixact_member/offset:
+    // the query must not filter on one spelling.
+    expect(QUERIES.slru).not.toMatch(/name\s*(=|in|like)/i);
+  });
+
+  test("pgSettings carries the PG17+ multixact cache sizes", () => {
+    expect(QUERIES.pgSettings).toContain("multixact_member_buffers");
+    expect(QUERIES.pgSettings).toContain("multixact_offset_buffers");
   });
 
   test("bgwriter reads the cleaning counters every supported version has", () => {
@@ -209,6 +224,23 @@ describe("log-tail / relation-name query builders (sanitized inlining)", () => {
     expect(q).toContain("shutdown request");
     expect(q).toContain("not properly shut down");
     expect(q).toContain("checkpoint complete");
+  });
+
+  test("the grep filter admits the crash-attribution lines and still drops ordinary ones", () => {
+    // Verbatim from a postgres:17.11 container (stderr and csvlog), 2026-12-03.
+    const re = new RegExp(RESTART_LINE_PATTERN);
+    for (const line of [
+      "2026-12-03 05:48:31.064 UTC [1] LOG:  server process (PID 203) was terminated by signal 11: Segmentation fault",
+      "2026-12-03 05:48:31.064 UTC [1] DETAIL:  Failed process was running: START_REPLICATION 0/1000000 TIMELINE 1",
+      "2026-12-03 05:48:57.994 UTC [1] LOG:  server process (PID 282) exited with exit code 2",
+      '2026-12-03 05:50:15.765 UTC,,,1,,6b110310.1,7,,2026-12-03 05:50:08 UTC,,0,LOG,00000,"server process (PID 66) was terminated by signal 11: Segmentation fault","Failed process was running: select 1",,,,,,,,"","postmaster",,0',
+    ])
+      expect(re.test(line)).toBe(true);
+    expect(re.test("2026-12-03 05:48:31.064 UTC [9] LOG:  connection received: host=[local]")).toBe(
+      false,
+    );
+    // the pattern is inlined in a single-quoted SQL literal
+    expect(RESTART_LINE_PATTERN).not.toContain("'");
   });
 
   test("logGrepQuery applies the same filename allowlist", () => {

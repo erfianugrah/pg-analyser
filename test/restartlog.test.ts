@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseRestartLog } from "../src/restartlog.ts";
+import { crashAttribution, parseRestartLog } from "../src/restartlog.ts";
 
 // Message text is verbatim from postgres:17.11-alpine / 17.4-alpine runs on
 // 2026-10-01 (supabase-lab checkpointer-reset RUNLOG), stderr format. Some
@@ -160,5 +160,214 @@ describe("coverage segments", () => {
       { from: "2024-09-30 22:00:00", to: "2024-10-01 03:00:00" },
     ]);
     expect(s.coverage.lines).toBe(4);
+  });
+});
+
+// Crash fixtures are verbatim from postgres:17-alpine (17.11) and 15-alpine
+// (15.20) containers on 2026-12-03: a backend killed with `kill -SEGV` / `-9` /
+// `-QUIT` while running a known statement, stderr format; "marker_*" comments
+// stand in for statement text that must never be kept. The CSV line is from the
+// same 17.11 container with logging_collector on and log_destination=csvlog.
+const REINIT = (at: string, pid: number, up: string) => [
+  `${at} UTC [1] LOG:  terminating any other active server processes`,
+  `${at} UTC [1] LOG:  all server processes terminated; reinitializing`,
+  `${at} UTC [${pid}] LOG:  database system was interrupted; last known up at ${up} UTC`,
+  `${at} UTC [${pid}] LOG:  database system was not properly shut down; automatic recovery in progress`,
+];
+const SEGV_WALSENDER = [
+  "2026-12-03 05:48:31.064 UTC [1] LOG:  server process (PID 203) was terminated by signal 11: Segmentation fault",
+  "2026-12-03 05:48:31.064 UTC [1] DETAIL:  Failed process was running: START_REPLICATION 0/1000000 TIMELINE 1",
+  ...REINIT("2026-12-03 05:48:31.070", 224, "2026-12-03 05:48:18"),
+];
+const SEGV_CHECKPOINTER = [
+  "2026-12-03 05:48:35.294 UTC [1] LOG:  checkpointer process (PID 225) was terminated by signal 11: Segmentation fault",
+  ...REINIT("2026-12-03 05:48:35.301", 243, "2026-12-03 05:48:31"),
+];
+const KILL9_BACKEND = [
+  "2026-12-03 05:48:40.597 UTC [1] LOG:  server process (PID 256) was terminated by signal 9: Killed",
+  "2026-12-03 05:48:40.597 UTC [1] DETAIL:  Failed process was running: select pg_sleep(1000) /* marker_6 */",
+  ...REINIT("2026-12-03 05:48:40.607", 269, "2026-12-03 05:48:35"),
+];
+const QUIT_BACKEND = [
+  "2026-12-03 05:48:57.994 UTC [1] LOG:  server process (PID 282) exited with exit code 2",
+  "2026-12-03 05:48:57.994 UTC [1] DETAIL:  Failed process was running: select pg_sleep(1000) /* marker_7 */",
+  ...REINIT("2026-12-03 05:48:58.005", 296, "2026-12-03 05:48:40"),
+];
+const SEGV_PARALLEL_WORKER = [
+  '2026-12-03 05:49:28.189 UTC [1] LOG:  background worker "parallel worker" (PID 346) was terminated by signal 11: Segmentation fault',
+  "2026-12-03 05:49:28.189 UTC [1] DETAIL:  Failed process was running: set parallel_setup_cost=0; set max_parallel_workers_per_gather=2; select count(*) from big where md5(md5(md5(id::text))) like 'zzzz%' /* marker_8 */",
+  ...REINIT("2026-12-03 05:49:28.218", 367, "2026-12-03 05:49:26"),
+];
+const SEGV_AUTOVACUUM = [
+  "2026-12-03 05:49:48.099 UTC [1] LOG:  server process (PID 408) was terminated by signal 11: Segmentation fault",
+  "2026-12-03 05:49:48.099 UTC [1] DETAIL:  Failed process was running: autovacuum: VACUUM ANALYZE public.big",
+  ...REINIT("2026-12-03 05:49:48.124", 428, "2026-12-03 05:49:45"),
+];
+const SEGV_VACUUM = [
+  "2026-12-03 05:48:18.462 UTC [1] LOG:  server process (PID 169) was terminated by signal 11: Segmentation fault",
+  "2026-12-03 05:48:18.462 UTC [1] DETAIL:  Failed process was running: vacuum t",
+  ...REINIT("2026-12-03 05:48:18.468", 190, "2026-12-03 05:48:12"),
+];
+const PG15_SEGV = [
+  "2026-12-03 05:49:58.114 UTC [1] LOG:  server process (PID 89) was terminated by signal 11: Segmentation fault",
+  "2026-12-03 05:49:58.114 UTC [1] DETAIL:  Failed process was running: select pg_sleep(1000) /* marker_15 */",
+  ...REINIT("2026-12-03 05:49:58.126", 103, "2026-12-03 05:47:09"),
+];
+const CSV_SEGV = [
+  '2026-12-03 05:50:15.765 UTC,,,1,,6b110310.1,7,,2026-12-03 05:50:08 UTC,,0,LOG,00000,"server process (PID 66) was terminated by signal 11: Segmentation fault","Failed process was running: select pg_sleep(1000) /* marker_csv */",,,,,,,,"","postmaster",,0',
+  '2026-12-03 05:50:15.771 UTC,,,80,,6b110317.50,1,,2026-12-03 05:50:15 UTC,,0,LOG,00000,"database system was interrupted; last known up at 2026-12-03 05:50:09 UTC",,,,,,,,,"","startup",,0',
+  '2026-12-03 05:50:15.790 UTC,,,80,,6b110317.50,2,,2026-12-03 05:50:15 UTC,,0,LOG,00000,"database system was not properly shut down; automatic recovery in progress",,,,,,,,,"","startup",,0',
+];
+
+describe("crash attribution", () => {
+  // Starts under two minutes apart count as one startup (STARTUP_GROUP_S), so
+  // separate the fixtures by a day where a test needs two restarts.
+  const nextDay = (lines: string[]) => lines.map((l) => l.replaceAll("2026-12-03", "2026-12-04"));
+  const one = (lines: string[]) => {
+    const s = parseRestartLog(lines.join("\n"))!;
+    expect(s.restarts).toHaveLength(1);
+    return s.restarts[0]!;
+  };
+
+  test("signal 11 in a walsender: replication command kept, process inferred", () => {
+    const r = one(SEGV_WALSENDER);
+    expect(r.verdict).toBe("crash");
+    expect(r.crash).toEqual({
+      at: "2026-12-03 05:48:31",
+      process: "server process",
+      signal: 11,
+      signalName: "Segmentation fault",
+      exitCode: null,
+      kind: "walsender",
+      command: "START_REPLICATION",
+    });
+  });
+
+  test("a utility keyword is kept; the rest of the statement is not", () => {
+    const r = one(SEGV_VACUUM);
+    expect(r.crash).toMatchObject({ kind: "backend", command: "VACUUM", signal: 11 });
+  });
+
+  test("an ordinary query keeps no keyword at all", () => {
+    const r = one(KILL9_BACKEND);
+    expect(r.crash).toMatchObject({
+      kind: "backend",
+      command: null,
+      signal: 9,
+      signalName: "Killed",
+    });
+  });
+
+  test("a non-backend process names no statement and keeps its own noun phrase", () => {
+    const r = one(SEGV_CHECKPOINTER);
+    expect(r.crash).toMatchObject({
+      process: "checkpointer process",
+      kind: "checkpointer process",
+      command: null,
+      signal: 11,
+    });
+  });
+
+  test("an autovacuum worker is recognised by its activity prefix, without the table name", () => {
+    const r = one(SEGV_AUTOVACUUM);
+    expect(r.crash).toMatchObject({ kind: "autovacuum worker", command: null });
+    expect(JSON.stringify(r)).not.toContain("public.big");
+  });
+
+  test("a backend that exited with code 2 (SIGQUIT's _exit(2)) is a crash with an exit code", () => {
+    const r = one(QUIT_BACKEND);
+    expect(r.crash).toMatchObject({ signal: null, signalName: null, exitCode: 2, kind: "backend" });
+  });
+
+  test("a background worker keeps its logged name; a multi-statement text keeps its first keyword", () => {
+    const r = one(SEGV_PARALLEL_WORKER);
+    expect(r.crash).toMatchObject({
+      process: 'background worker "parallel worker"',
+      kind: 'background worker "parallel worker"',
+      command: "SET",
+      signal: 11,
+    });
+  });
+
+  test("PG 15.20 logs the same two lines", () => {
+    expect(one(PG15_SEGV).crash).toMatchObject({ signal: 11, kind: "backend", command: null });
+  });
+
+  test("csvlog carries message and detail in one record", () => {
+    const r = one(CSV_SEGV);
+    expect(r.crash).toMatchObject({
+      process: "server process",
+      signal: 11,
+      signalName: "Segmentation fault",
+      command: null,
+    });
+  });
+
+  test("keeps no statement text, table names or comments", () => {
+    const all = [
+      ...SEGV_WALSENDER,
+      ...KILL9_BACKEND,
+      ...SEGV_PARALLEL_WORKER,
+      ...SEGV_AUTOVACUUM,
+      ...CSV_SEGV,
+    ].join("\n");
+    const json = JSON.stringify(parseRestartLog(all));
+    for (const leak of [
+      "marker_",
+      "pg_sleep",
+      "zzzz",
+      "md5",
+      "public.big",
+      "0/1000000",
+      "TIMELINE",
+    ])
+      expect(json).not.toContain(leak);
+  });
+
+  test("exit code 1 (a worker's ordinary FATAL exit) and code 0 are not crashes", () => {
+    const s = parseRestartLog(
+      [
+        '2026-12-03 06:00:00.000 UTC [1] LOG:  background worker "logical replication apply worker" (PID 77) exited with exit code 1',
+        "2026-12-03 06:00:05.000 UTC [90] LOG:  database system was shut down at 2026-12-03 05:59:59 UTC",
+      ].join("\n"),
+    )!;
+    expect(s.restarts[0]!.crash).toBeUndefined();
+  });
+
+  test("a crash line more than five minutes before the start is not attached", () => {
+    const s = parseRestartLog(
+      [
+        "2026-12-03 05:00:00.000 UTC [1] LOG:  server process (PID 9) was terminated by signal 11: Segmentation fault",
+        "2026-12-03 05:06:00.000 UTC [90] LOG:  database system was not properly shut down; automatic recovery in progress",
+      ].join("\n"),
+    )!;
+    expect(s.restarts[0]!.verdict).toBe("crash");
+    expect(s.restarts[0]!.crash).toBeUndefined();
+  });
+
+  test("a crash with no start line in the text produces no summary", () => {
+    expect(parseRestartLog(SEGV_WALSENDER.slice(0, 2).join("\n"))).toBeNull();
+  });
+
+  test("chunks joined newest-first still pair each crash with its own start", () => {
+    const s = parseRestartLog([...nextDay(SEGV_CHECKPOINTER), ...SEGV_WALSENDER].join("\n"))!;
+    expect(s.restarts.map((r) => r.crash?.kind)).toEqual(["walsender", "checkpointer process"]);
+  });
+
+  test("crashAttribution words the signal, the process and the command, and nothing else", () => {
+    const s = parseRestartLog([...SEGV_WALSENDER, ...nextDay(KILL9_BACKEND)].join("\n"))!;
+    const text = crashAttribution(s.restarts);
+    expect(text).toContain(
+      "signal 11 (Segmentation fault) in a walsender, last reported command START_REPLICATION",
+    );
+    expect(text).toContain("signal 9 (Killed) in a backend");
+    // SIGKILL is the OOM killer's signal but also kill -9's: say so, assert neither.
+    expect(text).toContain("OOM killer");
+    expect(text).toContain("any sender");
+    expect(text).not.toContain("caused by");
+  });
+
+  test("crashAttribution is empty when no restart has a logged cause", () => {
+    expect(crashAttribution(parseRestartLog(CRASH.join("\n"))!.restarts)).toBe("");
   });
 });

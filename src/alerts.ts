@@ -447,6 +447,10 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
     clause: "no-metric",
     why: "pg_stat_user_tables relminmxid age; no metric family",
   },
+  multixact_slru_misses: {
+    clause: "no-metric",
+    why: "pg_stat_slru SQL; the committed metrics corpus carries no pg_stat_slru family",
+  },
   never_autovacuumed: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   stale_table_stats: { clause: "no-metric", why: "pg_stat_user_tables SQL; no metric family" },
   txid_wraparound: {

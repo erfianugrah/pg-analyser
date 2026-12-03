@@ -682,6 +682,7 @@ function emptyAnalysis(): Analysis {
       fileSettings: [],
       sizeGap: [],
       orphanFiles: [],
+      slru: [],
       collationDb: [],
       collationObjects: [],
       collationDefaultIndexes: [],

@@ -266,6 +266,26 @@ export const THRESHOLDS = {
    * as high-confidence. Below this the counters have not seen a full workload
    * cycle, so the finding carries a low-confidence caveat rather than acting. */
   minStatsWindowDays: 7,
+  /** multixact_slru_misses: miss ratio blks_read / (blks_read + blks_hit) on
+   * either MultiXact SLRU (multixact_offset, multixact_member) plus reads per
+   * day over that row's own stats window. Postgres documents no threshold for
+   * these counters, so the lines are ours: med at 10% AND 1,000,000 reads a day
+   * (about 12 a second all day), low at 5% AND 100,000 a day. Reference points
+   * from scratch PG15/17 clusters: at rest a cluster shows single-digit reads
+   * after start-up; 20,000 random pg_get_multixact_members() lookups across the
+   * ~59,000 MultiXacts a few minutes of concurrent FOR SHARE had created missed
+   * 46% (offset) and 57% (member) of the time with the default 16 and 32 page
+   * caches (PG17.11). Not calibrated against a healthy production fleet; revisit when one is
+   * measured. The ratio
+   * alone is noise on an idle database (3 reads and 1 hit is 75%) and the
+   * volume alone is noise on a busy one (4% of 50M reads), hence both.
+   * slruMinReads is the sample floor: a rate extrapolated from fewer reads than
+   * this (a window of minutes after a restart) is not trusted. */
+  slruMissMedPct: 10,
+  slruMissLowPct: 5,
+  slruReadsMedPerDay: 1_000_000,
+  slruReadsLowPerDay: 100_000,
+  slruMinReads: 10_000,
   /** Byte floor for the stale-table-stats contradiction check: a table that
    * reports 0 live rows but occupies at least this much disk almost certainly
    * had its counters reset (pg_statistic / size survive), not truly empty. */
@@ -1043,6 +1063,31 @@ export const HEURISTICS: Record<string, Heuristic> = {
       "Freeze the oldest tables by mxid_age(relminmxid) with VACUUM (FREEZE). If mxid age climbs fast, reduce row-lock contention (long-held SELECT FOR UPDATE, unindexed FKs forcing wide locks) and tune autovacuum_multixact_freeze_max_age.",
     docUrl:
       "https://www.postgresql.org/docs/current/routine-vacuuming.html#VACUUM-FOR-MULTIXACT-WRAPAROUND",
+    reviewed: R,
+  },
+  multixact_slru_misses: {
+    id: "multixact_slru_misses",
+    plane: "Vacuum",
+    sql: "-- the counters this card reads (cumulative since stats_reset; rows are MultiXactMember / MultiXactOffset on PG15-16, multixact_member / multixact_offset on PG17+):\nSELECT name, blks_hit, blks_read, blks_zeroed, stats_reset FROM pg_stat_slru WHERE name ILIKE 'multixact%';\n-- PG17+: backends waiting on the caches (LWLock wait events MultiXactMemberBuffer / MultiXactOffsetBuffer):\nSELECT wait_event, count(*) FROM pg_stat_activity WHERE wait_event LIKE 'MultiXact%' GROUP BY 1;\n-- which MultiXacts exist and who holds them (members of one id):\nSELECT * FROM pg_get_multixact_members('<multixact id>'::xid);",
+    howToVerify:
+      "Reset the counters (superuser or granted EXECUTE): pg_stat_reset_slru('MultiXactMember') and ('MultiXactOffset') on PG15-16, pg_stat_reset_slru('multixact_member') and ('multixact_offset') or pg_stat_reset_shared('slru') on PG17+ (an unrecognised name silently resets the 'other' row instead, so use the spelling of your version), run a normal stretch of workload, and read pg_stat_slru again: blks_read / (blks_read + blks_hit) per MultiXact row. Sample pg_stat_activity a few times at the busy hour: on PG17+ the wait events MultiXactMemberBuffer and MultiXactOffsetBuffer name backends waiting on these caches. After the workload change, blks_read per day and the ratio should fall.",
+    whyItMatters:
+      "A MultiXact ID replaces the xmax of a row that more than one transaction locks at once (postgres routine-vacuuming: 'whenever there is more than one transaction concurrently locking a row'); the list of members lives in pg_multixact and is read through two small SLRU caches, offsets and members. A lookup whose page is not cached reads it from the file, and pg_stat_slru counts both. A high miss ratio at a high read rate means row-lock bookkeeping is spilling out of those caches, which shows as batch latency that moves with row-lock concurrency rather than with data size. The pattern behind it, many transactions sharing locks on the same few rows, also ages relminmxid (multixact_wraparound). The counters cannot say whether the misses come from MultiXacts being created faster than the pages roll over or from old MultiXacts that rows still reference; the creation estimate and the relminmxid age in the evidence point at which.",
+    remediation:
+      "Reduce how many transactions share row locks on the same rows. Typical sources (postgres docs, routine-vacuuming: foreign key checks, concurrent SELECT FOR SHARE, savepoints): a foreign key to a hot parent row, because every child insert takes FOR KEY SHARE on the parent row (ri_triggers.c); explicit SELECT ... FOR SHARE or FOR KEY SHARE on shared rows; SAVEPOINT or EXCEPTION blocks that lock rows inside a loop. Batch the child rows of one parent into one transaction, keep transactions that hold row locks short, and use FOR NO KEY UPDATE or a plain read where a share lock is not needed. VACUUM FREEZE on the oldest tables (autovacuum_multixact_freeze_max_age) replaces old MultiXact IDs, so fewer old ones are looked up. On PG17+ the cache sizes are the server-start settings multixact_member_buffers (default 32 pages) and multixact_offset_buffers (default 16); on a managed platform ask the provider or support whether they can be raised for this project, and on PG16 and earlier the sizes are fixed.",
+    docUrl: `${PG}routine-vacuuming.html#VACUUM-FOR-MULTIXACT-WRAPAROUND`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "pg_stat_slru view",
+        url: `${PG}monitoring-stats.html#MONITORING-PG-STAT-SLRU-VIEW`,
+      },
+      {
+        tier: "fix",
+        label: "multixact_member_buffers / multixact_offset_buffers (PG17+)",
+        url: `${PG}runtime-config-resource.html#GUC-MULTIXACT-MEMBER-BUFFERS`,
+      },
+    ],
     reviewed: R,
   },
   never_autovacuumed: {
@@ -2639,7 +2684,7 @@ VACUUM (FREEZE, VERBOSE) <schema>.<oldest_table>;`,
     id: "restart_crash_recovery",
     plane: "Compute",
     howToVerify:
-      "Read the server log in the minutes before each listed start for 'terminated by signal', 'out of memory' or a FATAL/PANIC line, and check the host for an OOM-killer event at that time. A stop request in an older, unscanned log file would also explain the gap - check the file the restart rotated from.",
+      "Read the server log in the minutes before each listed start for 'terminated by signal', 'out of memory' or a FATAL/PANIC line (where the evidence names a process and signal, that is the postmaster's own 'was terminated by signal' line; a signal 6 'Aborted' is what a PANIC ends in, so read the PANIC line before it), and check the host for an OOM-killer event at that time. A stop request in an older, unscanned log file would also explain the gap - check the file the restart rotated from.",
     whyItMatters:
       "Crash recovery with no shutdown request in front of it means the server stopped without being asked: a backend crashed and the postmaster reinitialised, or the process was killed. Each one is an outage, replays WAL, and usually resets the cumulative statistics.",
     remediation:
