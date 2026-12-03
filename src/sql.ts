@@ -371,6 +371,17 @@ export const QUERIES = {
   // errors on a missing role; same shape as dataApiGrants). grantors are the
   // ACL grantors of anon's or PUBLIC's write privileges (aclexplode grantee 0 =
   // PUBLIC): REVOKE removes only grants made by the role that runs it.
+  // pg_graphql path (work-pg-analyser#63): pg_graphql 1.6.2's
+  // sql/load_sql_context.sql builds its schema from the tables of schemas the
+  // role has USAGE on (has_schema_privilege) that are also on the request's
+  // search_path, relkind r/v/m/f only (a partitioned parent, p, is absent);
+  // graphql.rs then needs a primary key (the index or a primary_key_columns
+  // comment directive), a valid GraphQL name and a column the role can SELECT
+  // before it builds any field, and adds insert / update / delete mutations
+  // from the matching privileges. anon_usage, graphql_installed and
+  // graphql_shape carry those SQL-visible conditions; the search_path side
+  // is PostgREST's db_extra_search_path, which only the Management API knows,
+  // so rolesignals.ts applies it.
   extensionAnonTables: /* sql */ `
     select
       n.nspname as schema,
@@ -388,7 +399,22 @@ export const QUERIES = {
         from aclexplode(c.relacl) a
         where a.grantee in (0, r.oid)
           and a.privilege_type in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
-      ) as grantors
+      ) as grantors,
+      has_schema_privilege(r.oid, n.oid, 'USAGE') as anon_usage,
+      exists (select 1 from pg_extension g where g.extname = 'pg_graphql') as graphql_installed,
+      (
+        c.relkind = 'r'
+        and c.relname ~ '^[_A-Za-z][_0-9A-Za-z]*$'
+        and (
+          exists (select 1 from pg_index i where i.indrelid = c.oid and i.indisprimary)
+          or position('primary_key_columns' in coalesce(obj_description(c.oid, 'pg_class'), '')) > 0
+        )
+        and exists (
+          select 1 from pg_attribute a
+          where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+            and has_column_privilege(r.oid, c.oid, a.attnum, 'SELECT')
+        )
+      ) as graphql_shape
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
     join pg_depend d

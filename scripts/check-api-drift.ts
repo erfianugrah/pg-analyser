@@ -94,7 +94,7 @@ const ENDPOINTS: ReadonlyArray<{ method: string; path: string; used: string }> =
   {
     method: "get",
     path: "/v1/projects/{ref}/postgrest",
-    used: "exposed schemas for the Data API surface (db_schema only)",
+    used: "exposed schemas and the extra search path for the Data API surface (db_schema, db_extra_search_path only)",
   },
   {
     method: "get",

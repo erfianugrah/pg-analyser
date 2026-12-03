@@ -44,6 +44,19 @@ limit 2000`;
 /** Default PostgREST exposed schemas on Supabase, used when the config is unknown. */
 export const DEFAULT_EXPOSED_SCHEMAS = ["public", "graphql_public"];
 
+/**
+ * PostgREST's db_extra_search_path, assumed when the Management API did not
+ * give it (no PAT). pg_graphql lists only the schemas on the request's
+ * search_path, which through PostgREST is this setting (measured on PostgREST
+ * v14.18: write over /rpc/graphql reached extensions.spatial_ref_sys with
+ * "public,extensions" and did not with "public"). The Supabase default of
+ * "public, extensions" was read on 2026-12-03 from three hosted projects
+ * (GET /v1/projects/{ref}/postgrest, all three unchanged from creation as far
+ * as known); the docs do not state it, and the self-hosting compose file
+ * defaults to "public".
+ */
+export const DEFAULT_EXTRA_SEARCH_PATH = ["public", "extensions"];
+
 const DAY_MS = 24 * 3600_000;
 
 /**

@@ -124,17 +124,25 @@ export class Management {
   }
 
   /**
-   * PostgREST config, reduced to the exposed schema list. The endpoint also
-   * returns the project's legacy JWT secret: the schema keeps only db_schema,
-   * so the secret is never held, stored or rendered (work-pg-analyser#15).
+   * PostgREST config, reduced to the exposed schema list and the extra search
+   * path. The endpoint also returns the project's legacy JWT secret: the schema
+   * keeps only these two fields, so the secret is never held, stored or
+   * rendered (work-pg-analyser#15). extraSearchPath is null when the response
+   * does not carry the field (work-pg-analyser#63).
    */
-  postgrestSchemas(ref: string) {
-    return this.#json(`/v1/projects/${ref}/postgrest`).then((d) =>
-      S.PostgrestSchemas.parse(d)
-        .db_schema.split(",")
-        .map((x) => x.trim())
-        .filter(Boolean),
-    );
+  postgrestConfig(ref: string) {
+    const list = (s: string) =>
+      s
+        .split(",")
+        .map((x) => x.trim().replace(/^"(.*)"$/, "$1"))
+        .filter(Boolean);
+    return this.#json(`/v1/projects/${ref}/postgrest`).then((d) => {
+      const c = S.PostgrestConfig.parse(d);
+      return {
+        schemas: list(c.db_schema),
+        extraSearchPath: c.db_extra_search_path == null ? null : list(c.db_extra_search_path),
+      };
+    });
   }
 
   /**

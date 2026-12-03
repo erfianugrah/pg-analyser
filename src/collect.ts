@@ -319,7 +319,7 @@ export async function collect(
     perfAdvisors,
     secAdvisors,
     apiCounts,
-    dataApiSchemas,
+    dataApiConfig,
     dataApiUsage,
     dbSizeRows,
     cacheHitRows,
@@ -408,9 +408,10 @@ export async function collect(
     mgmt("advisors:performance", (mm) => mm.advisors(ref, "performance"), []),
     mgmt("advisors:security", (mm) => mm.advisors(ref, "security"), []),
     mgmt("apiCounts", (mm) => mm.apiCounts(ref, interval), []),
-    // Data API surface (work-pg-analyser#15): exposed schemas are config (works
-    // paused); per-path edge_logs usage is a live logs read.
-    mgmt("dataApiSchemas", (mm) => mm.postgrestSchemas(ref), null),
+    // Data API surface (work-pg-analyser#15): exposed schemas and the extra
+    // search path (#63) are config (works paused); per-path edge_logs usage is
+    // a live logs read.
+    mgmt("dataApiConfig", (mm) => mm.postgrestConfig(ref), null),
     mgmtLive(
       "dataApiUsage",
       (mm) => fetchDataApiUsage(mm, ref, THRESHOLDS.dataApiUsageDays),
@@ -1275,7 +1276,12 @@ export async function collect(
     advisors: { performance: performanceAdvisors, security: securityAdvisors },
     dataApi: noPat
       ? null
-      : { schemas: dataApiSchemas, usage: dataApiUsage, days: THRESHOLDS.dataApiUsageDays },
+      : {
+          schemas: dataApiConfig?.schemas ?? null,
+          extraSearchPath: dataApiConfig?.extraSearchPath ?? null,
+          usage: dataApiUsage,
+          days: THRESHOLDS.dataApiUsageDays,
+        },
     apiCounts,
     sql: {
       dbSize,

@@ -233,8 +233,16 @@ export const ApiCounts = z.object({
 export const SqlRows = z.array(z.record(z.string(), z.unknown()));
 export type SqlRow = Record<string, unknown>;
 
-/** GET /v1/projects/{ref}/postgrest, db_schema only (z.object strips jwt_secret). */
-export const PostgrestSchemas = z.object({ db_schema: z.string() });
+/**
+ * GET /v1/projects/{ref}/postgrest, db_schema and db_extra_search_path only
+ * (z.object strips jwt_secret). The live spec lists db_extra_search_path as a
+ * required string (checked 2026-12-03); it is nullable/optional here so a
+ * response without it reads as "not known", never as an empty path.
+ */
+export const PostgrestConfig = z.object({
+  db_schema: z.string(),
+  db_extra_search_path: z.string().nullable().optional(),
+});
 
 /** GET /v1/projects/{ref}/analytics/endpoints/logs: 200 with result, or 200 with error. */
 export const LogsResponse = z.object({
@@ -433,12 +441,16 @@ export const Analysis = z.object({
     security: z.array(Advisor),
   }),
   // Data API surface (work-pg-analyser#15). schemas: PostgREST's exposed
-  // schemas (null: not fetched, e.g. no PAT). usage: per-path edge_logs counts
-  // over `days` (null: not fetched or the logs query failed). Defaulted for
-  // back-compat with analysis.json written before this plane existed.
+  // schemas (null: not fetched, e.g. no PAT). extraSearchPath: PostgREST's
+  // db_extra_search_path, the schemas pg_graphql sees on a Data API request
+  // (work-pg-analyser#63; absent or null: not known). usage: per-path
+  // edge_logs counts over `days` (null: not fetched or the logs query failed).
+  // Defaulted for back-compat with analysis.json written before this plane
+  // existed.
   dataApi: z
     .object({
       schemas: z.array(z.string()).nullable(),
+      extraSearchPath: z.array(z.string()).nullable().optional(),
       usage: z.array(DataApiPathUsage).nullable(),
       days: z.number(),
     })

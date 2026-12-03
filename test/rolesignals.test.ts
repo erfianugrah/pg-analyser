@@ -13,10 +13,14 @@ type Planes = {
   cronJobs?: SqlRow[];
   extensionAnonTables?: SqlRow[];
   dataApiSchemas?: string[] | null;
+  extraSearchPath?: string[] | null;
 };
 const make = (p: Planes): Analysis =>
   ({
-    dataApi: p.dataApiSchemas === undefined ? null : { schemas: p.dataApiSchemas, usage: null },
+    dataApi:
+      p.dataApiSchemas === undefined
+        ? null
+        : { schemas: p.dataApiSchemas, extraSearchPath: p.extraSearchPath, usage: null },
     sql: {
       privilegedRoles: p.privilegedRoles,
       cronJobs: p.cronJobs ?? [],
@@ -232,7 +236,7 @@ describe("extensionTableAnonFinding", () => {
     expect(f?.heuristicId).toBe("extension_table_anon_writable");
     expect(f?.severity).toBe("med");
     expect(f?.category).toBe("Security");
-    expect(f?.title).toBe("1 extension-owned table in an exposed schema is writable by anon");
+    expect(f?.title).toBe("1 extension-owned table is writable by anon over the Data API (REST)");
     const ev = f?.evidence ?? "";
     expect(ev).toContain("public.spatial_ref_sys (extension postgis, owner supabase_admin)");
     expect(ev).toContain("anon can INSERT, UPDATE, DELETE, TRUNCATE");
@@ -280,10 +284,155 @@ describe("extensionTableAnonFinding", () => {
         ],
       }),
     );
-    expect(f?.title).toBe("2 extension-owned tables in exposed schemas are writable by anon");
+    expect(f?.title).toBe("2 extension-owned tables are writable by anon over the Data API (REST)");
     expect(f?.evidence).toContain("granted by supabase_admin, postgres");
     expect(extensionTableAnonFinding(make({}))).toBeNull();
     expect(extensionTableAnonFinding(make({ extensionAnonTables: [] }))).toBeNull();
+  });
+
+  describe("pg_graphql write path (work-pg-analyser#63)", () => {
+    // Rows as supabase/postgres 17.11.0.018 returned them with pg_graphql 1.6.2
+    // installed: postgis created in public, then relocated to extensions by the
+    // docs' extrelocatable route run as supabase_admin (anon keeps arwdDxtm).
+    const gql = { anon_usage: true, graphql_installed: true, graphql_shape: true };
+    const inPublic: SqlRow = { ...spatial, ...gql };
+    const relocated: SqlRow = { ...spatial, ...gql, schema: "extensions" };
+
+    test("a relocated table is reachable over GraphQL only; the Management plane absent is said", () => {
+      const f = extensionTableAnonFinding(make({ extensionAnonTables: [relocated] }));
+      expect(f?.severity).toBe("med");
+      expect(f?.title).toBe(
+        "1 extension-owned table is writable by anon over the Data API (GraphQL)",
+      );
+      const ev = f?.evidence ?? "";
+      expect(ev).toContain("extensions.spatial_ref_sys (extension postgis, owner supabase_admin)");
+      expect(ev).toContain("reachable over GraphQL");
+      expect(ev).not.toContain("reachable over REST");
+      // the REST list is assumed, and so is the search path pg_graphql reads
+      expect(ev).toContain(
+        "exposed schemas assumed to be Supabase's default (public, graphql_public)",
+      );
+      expect(ev).toContain(
+        "extra search path assumed to be Supabase's default (public, extensions)",
+      );
+    });
+
+    test("a table in an exposed schema that pg_graphql also lists is reachable over both", () => {
+      const f = extensionTableAnonFinding(make({ extensionAnonTables: [inPublic] }));
+      expect(f?.title).toBe(
+        "1 extension-owned table is writable by anon over the Data API (REST, GraphQL)",
+      );
+      expect(f?.evidence).toContain("reachable over REST and GraphQL");
+    });
+
+    test("one finding names the path per table", () => {
+      const f = extensionTableAnonFinding(
+        make({
+          extensionAnonTables: [
+            { ...inPublic, name: "a_tbl" },
+            { ...relocated, name: "b_tbl" },
+          ],
+        }),
+      );
+      expect(f?.title).toBe(
+        "2 extension-owned tables are writable by anon over the Data API (REST, GraphQL)",
+      );
+      expect(f?.evidence).toMatch(/public\.a_tbl .*reachable over REST and GraphQL/);
+      expect(f?.evidence).toMatch(/extensions\.b_tbl .*reachable over GraphQL\b(?! and)/);
+    });
+
+    test("pg_graphql not installed: the relocated table is not reachable", () => {
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...relocated, graphql_installed: false }] }),
+        ),
+      ).toBeNull();
+      // the REST path of a table in public stays, with no GraphQL mention
+      const f = extensionTableAnonFinding(
+        make({ extensionAnonTables: [{ ...inPublic, graphql_installed: false }] }),
+      );
+      expect(f?.title).toContain("(REST)");
+      expect(f?.evidence).not.toContain("extra search path");
+    });
+
+    test("anon without USAGE on the schema reaches it by neither path", () => {
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...relocated, anon_usage: false }] }),
+        ),
+      ).toBeNull();
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...inPublic, anon_usage: false }] }),
+        ),
+      ).toBeNull();
+    });
+
+    test("pg_graphql lists only tables with a primary key and a column anon can SELECT", () => {
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...relocated, graphql_shape: false }] }),
+        ),
+      ).toBeNull();
+      const f = extensionTableAnonFinding(
+        make({ extensionAnonTables: [{ ...inPublic, graphql_shape: false }] }),
+      );
+      expect(f?.evidence).toContain("reachable over REST");
+      expect(f?.evidence).not.toContain("GraphQL");
+    });
+
+    test("TRUNCATE alone has no GraphQL mutation", () => {
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...relocated, anon_privs: "TRUNCATE" }] }),
+        ),
+      ).toBeNull();
+      const f = extensionTableAnonFinding(
+        make({ extensionAnonTables: [{ ...relocated, anon_privs: "DELETE,TRUNCATE" }] }),
+      );
+      expect(f?.evidence).toContain("anon can DELETE, TRUNCATE");
+      expect(f?.evidence).toContain("reachable over GraphQL");
+    });
+
+    test("a known extra search path decides which schemas pg_graphql sees", () => {
+      const known = (path: string[]) =>
+        extensionTableAnonFinding(
+          make({
+            extensionAnonTables: [relocated],
+            dataApiSchemas: ["public", "graphql_public"],
+            extraSearchPath: path,
+          }),
+        );
+      // measured on PostgREST v14.18: with db-extra-search-path = public the write
+      // never reached extensions.spatial_ref_sys; with public,extensions it did
+      expect(known(["public"])).toBeNull();
+      const f = known(["public", "extensions"]);
+      expect(f?.evidence).toContain("extra search path: public, extensions");
+      expect(f?.evidence).toContain("exposed schemas: public, graphql_public");
+      expect(f?.evidence).not.toContain("assumed");
+    });
+
+    test("graphql_public not exposed: the Data API has no GraphQL route", () => {
+      expect(
+        extensionTableAnonFinding(
+          make({
+            extensionAnonTables: [relocated],
+            dataApiSchemas: ["public"],
+            extraSearchPath: ["public", "extensions"],
+          }),
+        ),
+      ).toBeNull();
+    });
+
+    test("rows from before the plane carried these columns keep the REST behaviour", () => {
+      const f = extensionTableAnonFinding(make({ extensionAnonTables: [spatial] }));
+      expect(f?.title).toContain("(REST)");
+      expect(
+        extensionTableAnonFinding(
+          make({ extensionAnonTables: [{ ...spatial, schema: "extensions" }] }),
+        ),
+      ).toBeNull();
+    });
   });
 });
 

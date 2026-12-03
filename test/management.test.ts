@@ -34,6 +34,27 @@ describe("Management", () => {
     expect(a[0]?.name).toBe("unindexed_foreign_keys");
   });
 
+  test("postgrestConfig() keeps db_schema and db_extra_search_path, never the JWT secret", async () => {
+    const body = (extra?: unknown) => ({
+      db_schema: "public, graphql_public",
+      jwt_secret: "must-not-be-kept",
+      ...(extra === undefined ? {} : { db_extra_search_path: extra }),
+    });
+    const cfg = (b: unknown) =>
+      new Management(fakeTransport({ onMgmt: () => jsonResponse(b) })).postgrestConfig("ref");
+    const got = await cfg(body('public, "extensions"'));
+    expect(got).toEqual({
+      schemas: ["public", "graphql_public"],
+      extraSearchPath: ["public", "extensions"],
+    });
+    expect(JSON.stringify(got)).not.toContain("must-not-be-kept");
+    // absent or null: not known, never an empty list
+    expect((await cfg(body())).extraSearchPath).toBeNull();
+    expect((await cfg(body(null))).extraSearchPath).toBeNull();
+    // present but empty is a real, empty path
+    expect((await cfg(body(""))).extraSearchPath).toEqual([]);
+  });
+
   test("health() hits the health endpoint with service list", async () => {
     const t = fakeTransport({ onMgmt: route });
     await new Management(t).health("ref");

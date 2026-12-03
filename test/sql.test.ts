@@ -386,6 +386,27 @@ describe("role signal planes", () => {
     expect(q).toContain("a.grantee in (0, r.oid)");
   });
 
+  test("extensionAnonTables carries the pg_graphql reach conditions (work-pg-analyser#63)", () => {
+    const q = QUERIES.extensionAnonTables;
+    // pg_graphql 1.6.2 load_sql_context.sql: schemas_with_privilege is
+    // has_schema_privilege(current_user, ns, 'USAGE'); the REST path needs it too
+    expect(q).toContain("has_schema_privilege(r.oid, n.oid, 'USAGE') as anon_usage");
+    expect(q).toContain("from pg_extension g where g.extname = 'pg_graphql'");
+    expect(q).toContain("as graphql_installed");
+    // the table list: relkind r (a partitioned parent, p, is not in it), a valid
+    // GraphQL name, a primary key (or the primary_key_columns directive) and a
+    // column the role can SELECT
+    expect(q).toContain("as graphql_shape");
+    expect(q).toContain("c.relkind = 'r'");
+    expect(q).toContain("i.indisprimary");
+    expect(q).toContain("primary_key_columns");
+    expect(q).toContain("has_column_privilege(r.oid, c.oid, a.attnum, 'SELECT')");
+    // the rows are still filtered to a write privilege and RLS off, in every
+    // schema: the exposed list and the search path are applied in JS
+    expect(q).toContain("not c.relrowsecurity");
+    expect(q).not.toContain("search_path");
+  });
+
   test("cronJobs carries jobid and username", () => {
     expect(QUERIES.cronJobs).toContain("j.jobid,");
     expect(QUERIES.cronJobs).toContain("j.username,");

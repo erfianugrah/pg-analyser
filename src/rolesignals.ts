@@ -10,9 +10,11 @@
  *   cron_job_unusual_owner         a pg_cron job whose cron.job.username is
  *                                  neither postgres nor a platform-managed role
  *                                  (QUERIES.cronJobs, username + jobid columns);
- *   extension_table_anon_writable  an extension-member table in a Data API
- *                                  exposed schema, RLS off, that anon can
- *                                  INSERT / UPDATE / DELETE / TRUNCATE
+ *   extension_table_anon_writable  an extension-member table, RLS off, that anon
+ *                                  can INSERT / UPDATE / DELETE / TRUNCATE and
+ *                                  the Data API reaches over REST (exposed
+ *                                  schema) or GraphQL (pg_graphql installed,
+ *                                  schema usable and on the search path)
  *                                  (QUERIES.extensionAnonTables).
  *
  * A rule may report a signal; it may only assert a cause the data can
@@ -23,7 +25,7 @@
  * made by the role that runs it (sql-revoke), which is why the same statement
  * is a no-op for the platform's default-privilege grants.
  */
-import { DEFAULT_EXPOSED_SCHEMAS } from "./dataapi.ts";
+import { DEFAULT_EXPOSED_SCHEMAS, DEFAULT_EXTRA_SEARCH_PATH } from "./dataapi.ts";
 import type { Finding, Severity } from "./findings.ts";
 import { meta } from "./heuristics.ts";
 import { isManagedRole } from "./managedroles.ts";
@@ -175,6 +177,7 @@ interface ExtTable {
   owner: string;
   privs: string[];
   grantors: string[];
+  paths: Array<"REST" | "GraphQL">;
 }
 
 const csv = (v: unknown): string[] =>
@@ -183,42 +186,86 @@ const csv = (v: unknown): string[] =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+/** pg_graphql builds mutations for these only; it has no TRUNCATE field (graphql.rs, 1.6.2). */
+const GRAPHQL_MUTATION_PRIVS = ["INSERT", "UPDATE", "DELETE"];
+
 /**
- * Extension-member tables in a Data API exposed schema that anon can write with
- * RLS off. The exposed schemas are the project's PostgREST list when the
- * Management API gave it, else Supabase's default (as in dataapi.ts).
+ * Extension-member tables that anon can write with RLS off, over the Data API
+ * paths that reach them. The exposed schemas are the project's PostgREST list
+ * when the Management API gave it, else Supabase's default (as in dataapi.ts).
+ *
+ *   REST     the table's schema is exposed by PostgREST and anon has USAGE on it;
+ *   GraphQL  pg_graphql is installed, graphql_public is exposed (that is where
+ *            /graphql/v1 lands), anon has USAGE on the schema, the schema is on
+ *            PostgREST's search path (db_extra_search_path, which pg_graphql
+ *            reads as current_schemas), the table has the shape pg_graphql lists
+ *            (QUERIES.extensionAnonTables) and anon holds INSERT, UPDATE or
+ *            DELETE. The schema need not be exposed for REST: a relocated
+ *            PostGIS in `extensions` is written over GraphQL only (supabase-lab
+ *            extension-acl EA04b).
+ *
+ * Rows from an analysis.json written before the GraphQL columns existed have
+ * no anon_usage / graphql_* fields: they read as REST-only, as before.
  */
 export function extensionTableAnonFinding(a: Analysis): Finding | null {
+  const rows = a.sql.extensionAnonTables ?? [];
   const schemasKnown = Array.isArray(a.dataApi?.schemas);
   const schemas = a.dataApi?.schemas ?? DEFAULT_EXPOSED_SCHEMAS;
-  const tables: ExtTable[] = (a.sql.extensionAnonTables ?? [])
-    .map((r) => ({
-      schema: str(r.schema),
-      name: str(r.name),
-      extension: str(r.extension),
-      owner: str(r.owner),
-      privs: csv(r.anon_privs),
-      grantors: csv(r.grantors),
-    }))
-    .filter((t) => t.name !== "" && t.privs.length > 0 && schemas.includes(t.schema));
+  const pathKnown = Array.isArray(a.dataApi?.extraSearchPath);
+  const searchPath = a.dataApi?.extraSearchPath ?? DEFAULT_EXTRA_SEARCH_PATH;
+  const graphqlRoute = schemas.includes("graphql_public");
+  const tables: ExtTable[] = rows
+    .map((r) => {
+      const privs = csv(r.anon_privs);
+      const schema = str(r.schema);
+      const usage = r.anon_usage === undefined || truthy(r.anon_usage);
+      const paths: ExtTable["paths"] = [];
+      if (usage && schemas.includes(schema)) paths.push("REST");
+      if (
+        usage &&
+        graphqlRoute &&
+        truthy(r.graphql_installed) &&
+        truthy(r.graphql_shape) &&
+        searchPath.includes(schema) &&
+        privs.some((p) => GRAPHQL_MUTATION_PRIVS.includes(p))
+      )
+        paths.push("GraphQL");
+      return {
+        schema,
+        name: str(r.name),
+        extension: str(r.extension),
+        owner: str(r.owner),
+        privs,
+        grantors: csv(r.grantors),
+        paths,
+      };
+    })
+    .filter((t) => t.name !== "" && t.privs.length > 0 && t.paths.length > 0);
   if (tables.length === 0) return null;
   const line = (t: ExtTable): string => {
     const by =
       t.grantors.length > 0
         ? `granted by ${t.grantors.join(", ")}`
         : "no direct anon or PUBLIC entry in the table ACL, so the privilege is inherited through a role membership";
-    return `${t.schema}.${t.name} (extension ${t.extension}, owner ${t.owner}): anon can ${t.privs.join(", ")}, RLS is off, ${by}`;
+    return `${t.schema}.${t.name} (extension ${t.extension}, owner ${t.owner}): anon can ${t.privs.join(", ")}, RLS is off, ${by}, reachable over ${t.paths.join(" and ")}`;
   };
   const schemasNote = schemasKnown
     ? `exposed schemas: ${schemas.join(", ")}`
-    : `exposed schemas assumed to be Supabase's default (${schemas.join(", ")}); the project's PostgREST config was not read`;
+    : `exposed schemas assumed to be Supabase's default (${schemas.join(", ")})`;
+  const graphqlNote = !rows.some((r) => truthy(r.graphql_installed))
+    ? ""
+    : pathKnown
+      ? `; pg_graphql is installed, extra search path: ${searchPath.join(", ")}`
+      : `; pg_graphql is installed, extra search path assumed to be Supabase's default (${searchPath.join(", ")})`;
+  const notRead = schemasKnown ? "" : "; the project's PostgREST config was not read";
   const one = tables.length === 1;
+  const via = ["REST", "GraphQL"].filter((p) => tables.some((t) => t.paths.includes(p as "REST")));
   return {
     severity: "med",
     category: "Security",
-    title: `${tables.length} extension-owned ${one ? "table in an exposed schema is" : "tables in exposed schemas are"} writable by anon`,
+    title: `${tables.length} extension-owned ${one ? "table is" : "tables are"} writable by anon over the Data API (${via.join(", ")})`,
     anchor: "#seccfg",
-    evidence: `${schemasNote}. ${capped(tables.map(line))}. A REVOKE removes only grants made by the role that runs it (a superuser acts as the object owner), so a REVOKE run by any other role changes nothing and answers "no privileges could be revoked"; the role to act as is the grantor shown above, which on a managed platform can be a platform role.`,
+    evidence: `${schemasNote}${graphqlNote}${notRead}. ${capped(tables.map(line))}. A REVOKE removes only grants made by the role that runs it (a superuser acts as the object owner), so a REVOKE run by any other role changes nothing and answers "no privileges could be revoked"; the role to act as is the grantor shown above, which on a managed platform can be a platform role.`,
     ...meta("extension_table_anon_writable"),
   };
 }

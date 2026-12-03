@@ -54,6 +54,7 @@ function fullRoutes(overrides: Record<string, () => Response> = {}) {
     if (clean.endsWith("/postgrest"))
       return jsonResponse({
         db_schema: "public, api",
+        db_extra_search_path: "public, extensions",
         max_rows: 1000,
         jwt_secret: "must-not-be-kept",
       });
@@ -113,6 +114,8 @@ describe("collect", () => {
     // Data API plane (work-pg-analyser#15): schemas parsed, the JWT secret the
     // endpoint also returns is never kept; usage merged over every daily window.
     expect(a.dataApi?.schemas).toEqual(["public", "api"]);
+    // PostgREST's search path (work-pg-analyser#63): what pg_graphql sees through it
+    expect(a.dataApi?.extraSearchPath).toEqual(["public", "extensions"]);
     expect(JSON.stringify(a)).not.toContain("must-not-be-kept");
     expect(a.dataApi?.usage).toEqual([
       {
