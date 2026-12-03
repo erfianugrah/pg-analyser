@@ -581,6 +581,28 @@ inspect SQL.
 
 ---
 
+## 14. Read replicas (primary view + `--replica-db-url`)
+
+Two sources (work-pg-analyser#53). The primary's `pg_stat_replication` is read
+on both SQL tiers; its state, LSN, lag and `reply_time` columns are NULL unless
+the role is a superuser or a member of `pg_read_all_stats` (`pg_monitor`
+includes it; `pg_read_all_data` does not - checked on PostgreSQL 17.11), so
+hidden rows are counted in one collection note and never read as "no replica".
+Each repeatable `--replica-db-url` connstring is probed over its own
+`DirectSqlRunner` (read-only; the connstring is never stored, only an ordinal
+label and the host). Recovery functions and `pg_stat_database_conflicts` work
+for any role; the startup process wait event needs `pg_read_all_stats`.
+
+| id | signal | threshold | sev | status |
+|---|---|---|---|---|
+| `replica_replay_lag` | primary `pg_stat_replication` (`replicationStandbys`): `replay_lag` and `pg_wal_lsn_diff(current WAL position, replay_lsn)` per physical standby (state `backup` and logical subscribers skipped), split into not-sent / not-flushed / not-replayed so the stage that holds the bytes is named. The lag columns revert to NULL on a fully replayed idle system, and a standby whose replay is stuck keeps its last lag sample until new WAL arrives (a paused replica showed 0.08 s of replay_lag against 12.7 MiB unreplayed, then 34.5 s against 89 MB once more WAL was written), so the time and byte grades are independent. The standby reports at most every `wal_receiver_status_interval` (10 s), so the byte gap can include that much in-flight WAL. One sample: med is the ceiling. A replica with `recovery_min_apply_delay` is named as lagging by design | `replicaLagLowSeconds` 10 / `replicaLagMedSeconds` 60 (twice the default `max_standby_streaming_delay`); `replicaLagLowBytes` 128 MiB / `replicaLagMedBytes` 1 GiB (default `max_wal_size`) | low/med | HAVE (superuser or pg_read_all_stats) |
+| `replica_replay_stalled` | replica `pg_last_wal_receive_lsn` vs `pg_last_wal_replay_lsn` sampled twice, `PG_ANALYSER_REPLICA_SAMPLE_MS` (3 s) apart, plus `pg_is_wal_replay_paused()` and the startup process wait event. Paused with WAL received behind the replay LSN: med (any backlog; a replica paused at a parameter-change record sat 56 bytes behind); paused with nothing waiting: low; not paused, backlog >= `replicaStallMinBacklogBytes` and the replay LSN did not move: med, with the conflict-wait alternative named (`max_standby_streaming_delay`, -1 = forever; wait event `RecoveryConflict*`). NOT judged from `pg_last_xact_replay_timestamp()` age: on an idle primary it grows without any fault (26 s -> 3,600 s in the fixtures), and an idle primary leaves received = replayed | backlog >= 1 MiB (under it is a record straddling a flush boundary); paused needs no floor | low/med | HAVE (replica connstring) |
+| `replica_recovery_conflicts` | replica `pg_stat_database_conflicts` of the connected database: counts per type (snapshot, lock, bufferpin, deadlock, tablespace, active_logicalslot) over the `pg_stat_database.stats_reset` window. Names the replica's `hot_standby_feedback` and delay settings. Measured on 17.11 (`max_standby_streaming_delay` 1 s): a repeatable-read query + a primary DELETE and VACUUM cancelled the query with `confl_snapshot` 1; with `hot_standby_feedback` on the same sequence did not cancel (the primary's VACUUM reported 20,000 dead rows not yet removable), but a VACUUM that truncated the table's tail cancelled it again through `confl_lock`, so feedback addresses cleanup conflicts only | any cancel is low; med at >= `replicaConflictMedPerDay` 24 a day over a window of >= `replicaConflictMinWindowDays` 1 day; unknown window = low, no rate | low/med | HAVE (replica connstring) |
+| `replica_settings_diverge` | primary vs replica `pg_settings` for `effective_cache_size`, `work_mem`, `random_page_cost`, `shared_buffers`, with `source`: the replica's value and source next to the primary's, the replica's `temp_bytes` over its own stats window when `work_mem` differs. `maintenance_work_mem` is collected but not compared (VACUUM, ANALYZE, CREATE INDEX are refused during recovery, hot-standby docs). A different instance size can explain `shared_buffers` / `effective_cache_size`; the card says it reports the difference, not which side is right | low; med when the replica is on the compiled-in default (`source = 'default'`) for >= `replicaDefaultsMed` 2 of the differing settings where the primary's is set | low/med | HAVE (replica connstring) |
+| `replica_hot_standby_params_low` | primary vs replica running values of `max_connections`, `max_prepared_transactions`, `max_locks_per_transaction`, `max_wal_senders`, `max_worker_processes`: the five the hot-standby docs (Administrator's Overview) say must be no smaller on a standby than on the primary. Measured on 17.11: a replica started with `max_connections` 50 against 100 aborted with `FATAL: recovery aborted because of insufficient parameter settings`; a running replica with `max_locks_per_transaction` 64 paused recovery (`WARNING: hot standby is not possible because of insufficient parameter settings ... recovery has paused ... If recovery is unpaused, the server will shut down`) when the primary restarted at 128, `pg_stat_replication` on the primary kept showing it `streaming` with a 56-byte gap, and the replica's startup wait event read `IPC:RecoveryPause` | replica value < primary value on any of the five | high | HAVE (replica connstring) |
+
+---
+
 ## Cross-cutting: severity & narration contract
 
 Each heuristic in `src/heuristics.ts` carries: `id`, `plane`, `whyItMatters`,
@@ -606,6 +628,9 @@ push in `findings.ts`. `deriveFindings` attaches the registry fields to every
 - Supabase Realtime Limits / Subscribing to DB Changes / Architecture.
 - Supabase Network Restrictions / SSL Enforcement; PG docs pg_hba.conf.
 - Supabase AI & Vectors (pgvector); pg_cron docs; Supabase Cron.
+- PG docs hot standby (query conflicts, Administrator's Overview), monitoring-stats
+  (`pg_stat_replication`, `pg_stat_database_conflicts`, wait events), runtime-config-replication,
+  functions-admin (recovery information and control).
 - Supabase GoTrue auth config (MFA / password policy / anonymous sign-ins / JWT).
 - supabase/cli inspect SQL (github.com/supabase/cli apps/cli-go/internal/inspect);
   supabase/splinter (vendored splinter.sql).

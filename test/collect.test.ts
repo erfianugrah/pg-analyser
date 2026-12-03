@@ -2,6 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { collect } from "../src/collect.ts";
 import { deriveFindings } from "../src/findings.ts";
 import { makeLogger } from "../src/log.ts";
+import {
+  REPLICA_CONFLICTS_SQL,
+  REPLICA_GUCS_SQL,
+  REPLICA_PROBE_SQL,
+  REPLICA_RECOVERY_SQL,
+  REPLICATION_STANDBYS_SQL,
+} from "../src/replicas.ts";
 import { QUERIES } from "../src/sql.ts";
 import advisorsPerf from "./fixtures/api/advisors-performance.json";
 import apiCounts from "./fixtures/api/api-counts.json";
@@ -1474,5 +1481,160 @@ describe("lock-table planes and the 53200 log scan (work-pg-analyser#54)", () =>
     const runner = { source: "read-only" as const, run: async () => [] };
     const a = await collect("ref", t(), "0.0.0-test", { syncCheck: false, sqlRunner: runner });
     expect(a.sql.lockTableLog).toBeNull();
+  });
+});
+
+describe("read replicas (work-pg-analyser#53)", () => {
+  const primaryRows = (q: string) => {
+    if (q === REPLICATION_STANDBYS_SQL)
+      return [
+        {
+          application_name: "walreceiver",
+          state: "streaming",
+          sync_state: "async",
+          slot_type: null,
+          replay_lag_s: 90,
+          behind_bytes: 0,
+        },
+        // a second walsender the role cannot read
+        { application_name: "other", state: null },
+      ];
+    if (q === REPLICA_GUCS_SQL)
+      return [
+        {
+          name: "max_locks_per_transaction",
+          setting: "128",
+          unit: null,
+          source: "configuration file",
+        },
+      ];
+    return [];
+  };
+  const replicaRunner = (q: string) => {
+    if (q === REPLICA_RECOVERY_SQL) return [{ in_recovery: true }];
+    if (q === REPLICA_PROBE_SQL)
+      return [
+        {
+          in_recovery: true,
+          server_version: "17.11",
+          paused: true,
+          receive_lsn: "0/970E830",
+          replay_lsn: "0/970E7F8",
+          replay_ts_age_s: 5,
+          startup_wait: "IPC:RecoveryPause",
+        },
+      ];
+    if (q === REPLICA_CONFLICTS_SQL) return [];
+    if (q === REPLICA_GUCS_SQL)
+      return [
+        {
+          name: "max_locks_per_transaction",
+          setting: "64",
+          unit: null,
+          source: "default",
+          boot_val: "64",
+        },
+      ];
+    return [];
+  };
+
+  test("probes the replica, reads the primary's standby rows and GUCs, and derives the findings", async () => {
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        return primaryRows(q);
+      },
+    };
+    let closed = false;
+    const replica = {
+      label: "replica-1",
+      host: "replica.example.test:5432",
+      runner: {
+        source: "superuser" as const,
+        run: async (q: string) => replicaRunner(q),
+        close: async () => {
+          closed = true;
+        },
+      },
+    };
+    const prev = process.env.PG_ANALYSER_REPLICA_SAMPLE_MS;
+    process.env.PG_ANALYSER_REPLICA_SAMPLE_MS = "500";
+    try {
+      const t = fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+      const a = await collect("ref", t, "0.0.0-test", {
+        syncCheck: false,
+        sqlRunner: runner,
+        replicas: [replica],
+      });
+      expect(a.replicas).toHaveLength(1);
+      expect(a.replicas[0]?.label).toBe("replica-1");
+      expect(a.replicas[0]?.paused).toBe(true);
+      expect(a.replicas[0]?.samples).toHaveLength(2);
+      expect(a.sql.replicationStandbys).toHaveLength(2);
+      expect(a.sql.replicaGucs).toHaveLength(1);
+      expect(closed).toBe(true);
+      // a walsender whose details are NULL for this role is noted, not read as "no replica"
+      expect(a.errors.find((e) => e.source === "sql:replicationStandbys")?.message).toContain(
+        "pg_read_all_stats",
+      );
+      // no connstring anywhere in the analysis
+      expect(JSON.stringify(a)).not.toContain("postgres://");
+      const f = deriveFindings(a);
+      expect(f.map((x) => x.heuristicId)).toEqual(
+        expect.arrayContaining([
+          "replica_hot_standby_params_low",
+          "replica_replay_stalled",
+          "replica_replay_lag",
+        ]),
+      );
+      expect(f.find((x) => x.heuristicId === "replica_hot_standby_params_low")?.severity).toBe(
+        "high",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.PG_ANALYSER_REPLICA_SAMPLE_MS;
+      else process.env.PG_ANALYSER_REPLICA_SAMPLE_MS = prev;
+    }
+  });
+
+  test("without replicas the primary GUCs are not read and replicas is empty; the standby plane still runs", async () => {
+    const seen: string[] = [];
+    const runner = {
+      source: "superuser" as const,
+      run: async (q: string) => {
+        seen.push(q);
+        return [];
+      },
+    };
+    const t = fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+    const a = await collect("ref", t, "0.0.0-test", { syncCheck: false, sqlRunner: runner });
+    expect(a.replicas).toEqual([]);
+    expect(seen).toContain(REPLICATION_STANDBYS_SQL);
+    expect(seen).not.toContain(REPLICA_GUCS_SQL);
+  });
+
+  test("an unreachable replica is a collection note, never a failed run", async () => {
+    const runner = { source: "superuser" as const, run: async () => [] };
+    const replica = {
+      label: "replica-1",
+      host: null,
+      runner: {
+        source: "superuser" as const,
+        run: async (): Promise<never> => {
+          throw new Error("connect ECONNREFUSED");
+        },
+      },
+    };
+    const t = fakeTransport({ onMgmt: fullRoutes(), onMetrics: okMetrics });
+    const a = await collect("ref", t, "0.0.0-test", {
+      syncCheck: false,
+      sqlRunner: runner,
+      replicas: [replica],
+    });
+    expect(a.replicas[0]?.inRecovery).toBeNull();
+    expect(a.errors.find((e) => e.source === "replica:replica-1")?.message).toContain(
+      "ECONNREFUSED",
+    );
   });
 });

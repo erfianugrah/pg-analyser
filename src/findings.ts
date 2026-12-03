@@ -23,6 +23,7 @@ import {
   sessionTimeoutFinding,
 } from "./maintsignals.ts";
 import { minorsBehind } from "./pgversions.ts";
+import { replicaFindings } from "./replicas.ts";
 import { crashAttribution } from "./restartlog.ts";
 import { referencesOwnTable } from "./rls.ts";
 import { roleSignalFindings } from "./rolesignals.ts";
@@ -1555,6 +1556,9 @@ export function deriveFindings(a: Analysis): Finding[] {
   // Lock-table and predicate-lock headroom, and the 53200 error in the log
   // (work-pg-analyser#54); each skips when its plane is absent.
   out.push(...lockTableFindings(a));
+  // Standby lag from the primary and, with --replica-db-url, each replica's own
+  // conflicts, replay state and settings (work-pg-analyser#53).
+  out.push(...replicaFindings(a));
   // Per-query work_mem spill: a repeatedly-called query writing large temp files
   // has sorts/hashes exceeding work_mem and spilling to disk (slow + extra IOPS).
   // More actionable than the aggregate temp-file trend - it names the query.

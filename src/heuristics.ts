@@ -442,6 +442,36 @@ export const THRESHOLDS = {
    * PG 17 run). */
   lockTableMedFrac: 0.5,
   lockTableLowFrac: 0.25,
+  /** replica_replay_lag (primary side, pg_stat_replication). replay_lag is the
+   * measured delay before recent WAL became visible on an async standby; the
+   * standby reports at most every wal_receiver_status_interval (10 s default),
+   * so under 10 s is reporting cadence, not lag. 60 s is twice the default
+   * max_standby_streaming_delay (30 s), the longest a single conflict wait
+   * should hold replay back, so a minute is not explained by one wait. Bytes
+   * behind (current WAL position - replay_lsn) catch the NULL-lag case (the
+   * columns revert to NULL on an idle fully-replayed system, and a stuck
+   * standby keeps its last sample): 128 MiB = eight default 16 MiB segments,
+   * 1 GiB = the default max_wal_size. Ours, not Postgres mandates. One sample,
+   * so med is the ceiling. */
+  replicaLagLowSeconds: 10,
+  replicaLagMedSeconds: 60,
+  replicaLagLowBytes: 128 * 1024 * 1024,
+  replicaLagMedBytes: 1024 * 1024 * 1024,
+  /** replica_recovery_conflicts: cancelled queries per day (the 24 matches
+   * timeoutCancelMedCount: one an hour) needed for med, and the shortest stats
+   * window (days) a rate may be read from; otherwise low. */
+  replicaConflictMedPerDay: 24,
+  replicaConflictMinWindowDays: 1,
+  /** replica_replay_stalled: WAL received but not replayed that did not move
+   * over the sample gap, outside a pause. Under 1 MiB is a record that straddles
+   * a flush boundary on a quiet primary (the standby holds the first half until
+   * the rest is flushed), not a stall. A paused replay needs no floor. */
+  replicaStallMinBacklogBytes: 1024 * 1024,
+  /** replica_settings_diverge: med when the replica runs the compiled-in default
+   * (pg_settings.source = 'default') for at least this many of the planner and
+   * memory settings the primary has set; the case this was written from had
+   * effective_cache_size, work_mem and random_page_cost all at default. */
+  replicaDefaultsMed: 2,
 } as const;
 
 export type Plane =
@@ -456,6 +486,7 @@ export type Plane =
   | "Realtime"
   | "Functions"
   | "Backups"
+  | "Replication"
   | "Advisor";
 
 export interface Heuristic {
@@ -1428,6 +1459,104 @@ export const HEURISTICS: Record<string, Heuristic> = {
         url: `${PG}view-pg-locks.html`,
       },
     ],
+    reviewed: R,
+  },
+  replica_replay_lag: {
+    id: "replica_replay_lag",
+    plane: "Replication",
+    sql: "-- on the primary (superuser or pg_read_all_stats; other roles see NULL):\nSELECT application_name, state, sync_state, write_lag, flush_lag, replay_lag,\n  pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn) AS unsent_bytes,\n  pg_wal_lsn_diff(sent_lsn, flush_lsn) AS unflushed_bytes,\n  pg_wal_lsn_diff(flush_lsn, replay_lsn) AS unreplayed_bytes\nFROM pg_stat_replication;\n-- on the standby: is replay running, and what does the startup process wait on?\nSELECT pg_is_wal_replay_paused(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();\nSELECT wait_event_type, wait_event FROM pg_stat_activity WHERE backend_type = 'startup';",
+    howToVerify:
+      "Re-read pg_stat_replication on the primary while it is writing: replay_lag should sit at a few seconds or less and the bytes behind near zero. On the standby, pg_stat_database_conflicts and pg_is_wal_replay_paused() rule the two usual replay-side causes in or out.",
+    whyItMatters:
+      "A query on an asynchronous standby sees the primary as it was replay_lag ago, so every read there is that stale. The WAL the standby has not received is also what a failover would lose, and a standby on a physical replication slot holds back WAL removal on the primary while it lags (the replication slot findings cover that). Lag is a one-sample reading here, so the finding states the signal and the stage it sits in, not a cause.",
+    remediation:
+      "Use the stage split in the evidence: bytes not yet sent point at the sender or the network (throughput between the nodes), bytes sent but not flushed at the standby's disk, bytes flushed but not replayed at replay on the standby (a long query holding replay back for up to max_standby_streaming_delay, a paused replay, recovery_min_apply_delay, or a replica too small for the primary's write rate). Run pg-analyser with --replica-db-url on the standby to read its own conflicts, pause state and settings.",
+    docUrl: `${PG}monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: hot standby and query conflicts",
+        url: `${PG}hot-standby.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  replica_replay_stalled: {
+    id: "replica_replay_stalled",
+    plane: "Replication",
+    sql: "-- on the standby, twice a few seconds apart:\nSELECT pg_is_wal_replay_paused() AS paused, pg_get_wal_replay_pause_state() AS pause_state,\n  pg_last_wal_receive_lsn() AS received, pg_last_wal_replay_lsn() AS replayed,\n  pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) AS unreplayed_bytes;\nSELECT wait_event_type, wait_event FROM pg_stat_activity WHERE backend_type = 'startup';\n-- if it was paused on purpose and the cause is gone:\nSELECT pg_wal_replay_resume();",
+    howToVerify:
+      "Sample pg_last_wal_replay_lsn() on the standby twice a few seconds apart while the primary is writing: it must advance, and received minus replayed must shrink. The startup process wait event should read RecoveryWalStream (waiting for more WAL), not RecoveryPause or RecoveryConflictSnapshot.",
+    whyItMatters:
+      "A standby whose replay is paused or stuck keeps receiving WAL and applies none of it. Reads on it are frozen at the last replayed commit (a paused hot standby serves one consistent snapshot), the backlog grows with every write on the primary, and a failover has to replay all of it first. The primary still lists the standby as streaming, so nothing on the primary side says anything is wrong. The test is two samples of the replay position against the received position: an idle primary leaves both equal and is not a stall, however old the last replayed commit is.",
+    remediation:
+      "Paused: find out why before resuming. If a hot-standby setting is lower than the primary's (replica_hot_standby_params_low), raise it and restart the replica, because resuming a replica paused for that reason shuts it down. If the pause was manual and the reason is gone, run pg_wal_replay_resume() on the replica. Not paused: read the startup process wait event; RecoveryConflict means a standby query is holding replay back until max_standby_streaming_delay (or forever when it is -1), so find and end that query or lower the delay.",
+    docUrl: `${PG}functions-admin.html#FUNCTIONS-RECOVERY-CONTROL-TABLE`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: hot standby administrator's overview",
+        url: `${PG}hot-standby.html#HOT-STANDBY-ADMIN`,
+      },
+    ],
+    reviewed: R,
+  },
+  replica_recovery_conflicts: {
+    id: "replica_recovery_conflicts",
+    plane: "Replication",
+    sql: "-- on the standby:\nSELECT datname, confl_snapshot, confl_lock, confl_bufferpin, confl_deadlock, confl_tablespace\nFROM pg_stat_database_conflicts WHERE datname = current_database();\nSHOW hot_standby_feedback;\nSHOW max_standby_streaming_delay;\n-- on the primary: standbys whose feedback is holding back VACUUM\nSELECT application_name, backend_xmin, age(backend_xmin) FROM pg_stat_replication WHERE backend_xmin IS NOT NULL;",
+    howToVerify:
+      "Note the pg_stat_database_conflicts counters (or clear them with pg_stat_reset() on the standby), run the replica workload for a day, and read them again: the counter that rose names the conflict type, and the cancelled queries show as 'canceling statement due to conflict with recovery' in the standby's log and in the client.",
+    whyItMatters:
+      "Replaying WAL on a hot standby can need something a running query holds: rows an old snapshot can still see, a lock, a buffer pin. The standby waits up to max_standby_streaming_delay (30 s by default), then cancels the query. Each cancel is a failed request for whoever reads on the replica, and the usual fix trades it for something: hot_standby_feedback delays dead-row cleanup on the primary, a longer max_standby_streaming_delay delays replay.",
+    remediation:
+      "Match the fix to the type that counted. snapshot: set hot_standby_feedback = on on the replica (PostgreSQL: it prevents VACUUM from removing recently-dead rows, so cleanup conflicts do not occur; the price is delayed dead-row cleanup, so possible bloat, on the primary) or raise max_standby_streaming_delay (-1 waits forever, at the cost of replay lag); a standby that connects and disconnects often loses the feedback in between. lock, bufferpin, deadlock, tablespace: feedback does not hold these back (a lock conflict was measured with feedback on), so shorten or retry the replica's long queries, raise the delay, or schedule DDL and heavy VACUUM away from them. Cancelled queries can simply be retried.",
+    docUrl: `${PG}hot-standby.html#HOT-STANDBY-CONFLICT`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: max_standby_streaming_delay and hot_standby_feedback",
+        url: `${PG}runtime-config-replication.html`,
+      },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: pg_stat_database_conflicts",
+        url: `${PG}monitoring-stats.html#MONITORING-PG-STAT-DATABASE-CONFLICTS-VIEW`,
+      },
+    ],
+    reviewed: R,
+  },
+  replica_settings_diverge: {
+    id: "replica_settings_diverge",
+    plane: "Replication",
+    sql: "-- run on the primary and on the replica and compare:\nSELECT name, setting, unit, source FROM pg_settings\nWHERE name IN ('effective_cache_size', 'work_mem', 'random_page_cost', 'shared_buffers')\nORDER BY name;",
+    howToVerify:
+      "Run the query on both servers: the values should match unless the replica is a different size on purpose, and source should read 'configuration file' (or the platform's override), not 'default', on every setting the primary sets. For temp files, compare pg_stat_database temp_bytes on the replica after the change.",
+    whyItMatters:
+      "Settings are per server and are not replicated with the data. A replica left on the compiled-in defaults plans queries with a 4 GB effective_cache_size, a random_page_cost of 4 and a 4 MB work_mem whatever its hardware, so the same query can pick a different plan than on the primary and sort or hash through temp files. The finding reports the difference, not which side is right: a replica of another instance size can legitimately differ in shared_buffers and effective_cache_size.",
+    remediation:
+      "Set effective_cache_size, work_mem and random_page_cost on the replica to the values the primary uses (scale effective_cache_size and shared_buffers to the replica's own RAM if it is a different size). They are reload settings except shared_buffers, which needs a restart. maintenance_work_mem is not compared because VACUUM, ANALYZE and CREATE INDEX cannot run during recovery.",
+    docUrl: `${PG}runtime-config-resource.html`,
+    refs: [
+      {
+        tier: "mechanism",
+        label: "PostgreSQL: planner cost constants",
+        url: `${PG}runtime-config-query.html`,
+      },
+    ],
+    reviewed: R,
+  },
+  replica_hot_standby_params_low: {
+    id: "replica_hot_standby_params_low",
+    plane: "Replication",
+    sql: "-- run on the primary and on the replica and compare:\nSELECT name, setting FROM pg_settings\nWHERE name IN ('max_connections', 'max_prepared_transactions', 'max_locks_per_transaction',\n  'max_wal_senders', 'max_worker_processes')\nORDER BY name;",
+    howToVerify:
+      "Run the query on both servers: every value on the replica must be equal to or greater than the primary's. After raising it on the replica and restarting, pg_is_in_recovery() is true, pg_is_wal_replay_paused() is false and the replica's log shows 'database system is ready to accept read-only connections'.",
+    whyItMatters:
+      "A hot standby sizes the shared memory that tracks transaction IDs, locks and prepared transactions from these settings, and PostgreSQL requires them to be no smaller than on the primary. With a lower value the replica cannot keep replaying: started that way it aborts ('recovery aborted because of insufficient parameter settings'); already running, it logs a warning and pauses recovery when it replays the primary's parameter-change record, and shuts down if the pause is lifted. The replica stops applying WAL, so reads go stale and it is no use as a failover target.",
+    remediation:
+      "Raise each listed setting on the replica to at least the primary's value and restart the replica (all five need a restart). PostgreSQL's order for changes: increase on the standbys first, then the primary; decrease on the primary first, then the standbys. Keep the standbys equal to each other, because a promoted standby becomes the reference for the rest.",
+    docUrl: `${PG}hot-standby.html#HOT-STANDBY-ADMIN`,
     reviewed: R,
   },
   txid_wraparound: {

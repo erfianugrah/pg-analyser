@@ -11,6 +11,7 @@ import {
 import { THRESHOLDS } from "../heuristics.ts";
 import { lockCapacityRows } from "../locktable.ts";
 import { EMPTY_OVERLAY, type Overlay } from "../overlay.ts";
+import { replicaTables } from "../replicas.ts";
 import type { Advisor, Analysis, SqlRow } from "../schemas.ts";
 import { mdInline, mdToHtml } from "./markdown.ts";
 
@@ -581,6 +582,7 @@ export const NAV_GROUPS = [
       "iobackend",
       "walarchiving",
       "slots",
+      "replicas",
     ],
   },
   {
@@ -1208,6 +1210,9 @@ export function render(
       ) ||
       a.sql.databaseFreezeAge.some((r) => Number(r.xid_age) >= THRESHOLDS.freezeBlockedAge),
     slots: a.sql.replicationSlots.length > 0,
+    replicas:
+      (a.replicas ?? []).length > 0 ||
+      a.sql.replicationStandbys.some((r) => r.state != null && r.state !== "backup"),
     xmin:
       a.sql.replicationSlots.some(
         (r) => Number(r.xmin_age) > 0 || Number(r.catalog_xmin_age) > 0,
@@ -1735,6 +1740,14 @@ ${capabilitiesSection(a)}`,
           sqlTable(a.sql.replicationSlots, { mono: ["slot_name"], hide: ["retained_wal_bytes"] }),
         )
       : "",
+    replicas: show.replicas
+      ? drill(
+          "replicas",
+          "Read replicas",
+          "standbys as the primary sees them (lag split into not-sent / not-flushed / not-replayed) and, with --replica-db-url, each replica's own recovery state, conflicts and settings against the primary's",
+          replicasSection(a),
+        )
+      : "",
     roles: show.roles
       ? drill(
           "roles",
@@ -2229,6 +2242,22 @@ function poolerSection(a: Analysis): string {
  * backends, standby feedback) that block the freeze horizon. Each holder class
  * is shown in its own mini-table when present.
  */
+/** Standbys from the primary, each probed replica, and the compared settings. */
+function replicasSection(a: Analysis): string {
+  const t = replicaTables(a);
+  return [
+    t.standbys.length
+      ? `<p class=lead>Standbys seen from the primary (pg_stat_replication)</p>${sqlTable(t.standbys, { mono: ["application_name"] })}`
+      : "",
+    t.replicas.length
+      ? `<p class=lead>Replicas probed over --replica-db-url</p>${sqlTable(t.replicas, { mono: ["replica", "host"] })}`
+      : "",
+    t.replicas.length && t.settings.length
+      ? `<p class=lead>Settings, primary against each replica</p>${sqlTable(t.settings, { mono: ["setting"] })}`
+      : "",
+  ].join("");
+}
+
 function xminHoldersSection(a: Analysis): string {
   const parts: string[] = [];
 

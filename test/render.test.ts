@@ -112,6 +112,8 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
       preparedXacts: [],
       xminHolders: [],
       replicationXmin: [],
+      replicationStandbys: [],
+      replicaGucs: [],
       antiWraparoundVacuums: [],
       rlsPolicies: [
         { table: "public.pastes", policyname: "view own", cmd: "SELECT", unwrapped_auth: true },
@@ -165,6 +167,7 @@ function fixture(overrides: Partial<Analysis> = {}): Analysis {
     },
     trends: [],
     contentionEpisodes: [],
+    replicas: [],
     sync: null,
     narrative: null,
     errors: [],
@@ -1134,6 +1137,8 @@ describe("renderSummary", () => {
         preparedXacts: [],
         xminHolders: [],
         replicationXmin: [],
+        replicationStandbys: [],
+        replicaGucs: [],
         antiWraparoundVacuums: [],
         rlsPolicies: [],
         rlsPolicyDeps: [],
@@ -1598,7 +1603,11 @@ describe("body order follows NAV_GROUPS", () => {
       expect(got).toEqual(mapOrder.filter((id) => got.includes(id)));
     }
     // The kitchen sink renders (nearly) every section the map knows.
-    expect(ids(render(kitchenSink())).length).toBeGreaterThanOrEqual(mapOrder.length - 1);
+    // Sections that render only when their own data or finding is present
+    // (standbys seen or a replica probed; a lock-table finding fired).
+    const conditional = new Set(["replicas", "lockcapacity"]);
+    const sinkIds = ids(render(kitchenSink()));
+    expect(mapOrder.filter((id) => !sinkIds.includes(id) && !conditional.has(id))).toEqual([]);
   });
 
   test("each non-empty group gets one visible body heading, in map order, before its sections", () => {
@@ -1712,3 +1721,64 @@ const KITCHEN_SINK_IDS = [
   "xmin",
 ];
 const KITCHEN_SINK_COUNTS = { tr: 147, findings: 37, svg: 8, moreRows: 1 };
+
+describe("read replicas section", () => {
+  test("absent without standbys or probed replicas; hidden walsenders alone do not conjure it", () => {
+    expect(render(fixture())).not.toContain('id="replicas"');
+    const a = fixture();
+    a.sql.replicationStandbys = [{ application_name: "walreceiver", state: null }];
+    expect(render(a)).not.toContain('id="replicas"');
+  });
+
+  test("standbys from the primary and a probed replica render, and the card links to it", () => {
+    const a = fixture();
+    a.sql.replicationStandbys = [
+      {
+        application_name: "walreceiver",
+        state: "streaming",
+        sync_state: "async",
+        slot_type: null,
+        replay_lag_s: 90,
+        behind_bytes: 1000,
+        unsent_bytes: 0,
+        unflushed_bytes: 0,
+        unreplayed_bytes: 1000,
+        reply_age_s: 2,
+      },
+    ];
+    a.sql.replicaGucs = [
+      { name: "max_connections", setting: "100", unit: null, source: "configuration file" },
+    ];
+    a.replicas = [
+      {
+        label: "replica-1",
+        host: "replica.example.test:5432",
+        collectedAt: "2026-12-03T00:00:00Z",
+        inRecovery: true,
+        serverVersion: "17.11",
+        paused: true,
+        startupWait: "IPC:RecoveryPause",
+        sampleGapMs: 3000,
+        samples: [
+          { receiveLsn: "0/970E830", replayLsn: "0/970E7F8", replayTsAgeS: 1 },
+          { receiveLsn: "0/970E830", replayLsn: "0/970E7F8", replayTsAgeS: 4 },
+        ],
+        conflicts: null,
+        stats: null,
+        settings: [
+          { name: "max_connections", setting: "50", unit: null, source: "default", bootVal: "100" },
+        ],
+        errors: [],
+      },
+    ];
+    const html = render(a);
+    expect(html).toContain('id="replicas"');
+    expect(html).toContain("Read replicas");
+    expect(html).toContain("replica-1");
+    expect(html).toContain("IPC:RecoveryPause");
+    expect(html).toContain("56 B"); // received but not replayed
+    expect(html).toContain("1m30s"); // the standby's replay lag
+    expect(html).toContain("replay is paused on replica-1");
+    expect(html).toContain('href="#replicas"');
+  });
+});

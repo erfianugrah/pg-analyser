@@ -42,6 +42,7 @@ import {
   resolveGrafana,
 } from "./profile.ts";
 import { backfillInstructions, toOpenMetrics } from "./promexport.ts";
+import { replicaSources } from "./replicas.ts";
 import { htmlToPdf } from "./report/pdf.ts";
 import {
   type IndexRow,
@@ -117,6 +118,12 @@ Flags:
                        sweep several DBs ('full' -> per-DB reports + index;
                        'snapshot' -> each to store). Env fallback (no flag given):
                        PG_ANALYSER_DB_URL plus numbered PG_ANALYSER_DB_URL_2, _3, ...
+  --replica-db-url <connstr>  probe a read replica over its own connstring (REPEATABLE;
+                       'analyze' and single-database 'full' only): recovery
+                       conflicts, replay stall (two samples a few seconds apart),
+                       temp files and the settings that must match the primary.
+                       Read-only; the connstring is never stored.
+                       PG_ANALYSER_REPLICA_SAMPLE_MS sets the gap (default 3000).
   --amcheck [heap]     data-integrity check (opt-in; superuser --db-url + amcheck
                        already installed). Bare: bt_index_check on app B-tree
                        indexes (light). 'heap': also verify_heapam on the biggest
@@ -238,6 +245,7 @@ type Flags = {
   retentionDays?: number;
   interval?: string;
   dbUrls: string[];
+  replicaDbUrls: string[];
   dbConfig?: string;
   noSyncCheck?: boolean;
   failOn?: string;
@@ -272,7 +280,15 @@ type Flags = {
 /** Analytics-endpoint timeframe enum (verified live 2026-07; iso ranges are clamped). */
 const INTERVALS = ["15min", "30min", "1hr", "3hr", "1day", "3day", "7day"] as const;
 export function parseFlags(argv: string[]): Flags {
-  const out: Flags = { _: [], dbUrls: [], refs: [], refFiles: [], profiles: [], benchScripts: [] };
+  const out: Flags = {
+    _: [],
+    dbUrls: [],
+    replicaDbUrls: [],
+    refs: [],
+    refFiles: [],
+    profiles: [],
+    benchScripts: [],
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // Consume the NEXT arg as this flag's value, failing loud if it is missing
@@ -329,6 +345,7 @@ export function parseFlags(argv: string[]): Flags {
     else if (a === "--retention-days") out.retentionDays = Number(need("--retention-days"));
     else if (a === "--interval") out.interval = need("--interval");
     else if (a === "--db-url") out.dbUrls.push(need("--db-url"));
+    else if (a === "--replica-db-url") out.replicaDbUrls.push(need("--replica-db-url"));
     else if (a === "--amcheck") {
       // --amcheck (index-only, light) or --amcheck heap (also verify_heapam,
       // heavy). Superuser + amcheck-installed + opt-in; see collect.ts.
@@ -1023,6 +1040,7 @@ async function doAnalyze(
   syncCheck?: boolean,
   amcheck?: boolean | "heap",
   target?: SweepTarget,
+  replicaDbUrls: string[] = [],
 ): Promise<string> {
   const transport = resolveTransport();
   if (!transport && !dbUrl)
@@ -1050,6 +1068,7 @@ async function doAnalyze(
     syncCheck,
     amcheck,
     region: target?.region ?? (dbUrl ? (regionFromConnstring(dbUrl) ?? undefined) : undefined),
+    replicas: replicaSources(replicaDbUrls),
   }).finally(() => runner?.close());
   await mkdir(outDir, { recursive: true });
   const jsonPath = join(outDir, "analysis.json");
@@ -1628,6 +1647,15 @@ async function main(): Promise<void> {
     // Resolved lazily: only the commands that run SQL on it check the ref.
     const singleDbUrl = (): string | undefined =>
       flags.refs.length > 1 ? undefined : singleTargetFor(targets, flags.ref)?.dbUrl;
+    // --replica-db-url belongs to one primary: 'analyze', or 'full' on one database.
+    if (flags.replicaDbUrls.length) {
+      if (cmd !== "analyze" && cmd !== "full")
+        throw new ConfigError("--replica-db-url applies to 'analyze' and 'full' only");
+      if (flags.all || activeProfiles.length || targets.length > 1 || flags.refs.length > 1)
+        throw new ConfigError(
+          "--replica-db-url belongs to ONE primary: it cannot be combined with --all, --profile, several --db-url or several --ref",
+        );
+    }
 
     switch (cmd) {
       case "analyze": {
@@ -1648,6 +1676,7 @@ async function main(): Promise<void> {
           !flags.noSyncCheck,
           flags.amcheck,
           targets[0],
+          flags.replicaDbUrls,
         );
         break;
       }
@@ -1817,6 +1846,8 @@ async function main(): Promise<void> {
           singleDbUrl(),
           !flags.noSyncCheck,
           flags.amcheck,
+          undefined,
+          flags.replicaDbUrls,
         );
         await doReport(dir, undefined, undefined, flags.overlay);
         await doPdf(dir, undefined, undefined, flags.overlay);

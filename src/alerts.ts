@@ -709,6 +709,27 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   },
   role_conn_high: { clause: "no-metric", why: "per-role pg_stat_activity SQL; no metric family" },
   idle_in_txn_open: { clause: "no-metric", why: "pg_stat_activity SQL; no metric family" },
+  // --- Replication (work-pg-analyser#53) -----------------------------------
+  replica_replay_lag: {
+    clause: "no-panel",
+    why: "pg_stat_replication_replay_lag and pg_stat_replication_send_lag are on the scrape, but buildPanels() charts no replication panel; the lag column also reverts to NULL on an idle primary and keeps a stale value on a stuck standby, so the byte gap (pg_wal_lsn_diff, SQL only) is half of the finding",
+  },
+  replica_recovery_conflicts: {
+    clause: "no-panel",
+    why: "pg_stat_database_conflicts_*_total are on the scrape, but buildPanels() charts none of them, and conflicts only count on a standby while the project's scrape target is the primary; the finding reads the replica over --replica-db-url",
+  },
+  replica_replay_stalled: {
+    clause: "no-metric",
+    why: "two samples of pg_last_wal_receive_lsn / pg_last_wal_replay_lsn read on the replica over SQL; no metric family",
+  },
+  replica_settings_diverge: {
+    clause: "no-metric",
+    why: "pg_settings values on two servers, not a metric family",
+  },
+  replica_hot_standby_params_low: {
+    clause: "no-metric",
+    why: "pg_settings values on two servers, not a metric family",
+  },
   // --- Realtime ------------------------------------------------------------
   realtime_postgres_changes: {
     clause: "not-an-alert",

@@ -10,6 +10,14 @@ import { type Logger, log } from "./log.ts";
 import { Management } from "./management.ts";
 import { parsePrometheus } from "./metrics.ts";
 import { fetchIncidentSeries, fetchTrends } from "./prometheus.ts";
+import {
+  collectReplicas,
+  hiddenStandbyNote,
+  REPLICA_GUCS_SQL,
+  REPLICATION_STANDBYS_SQL,
+  type ReplicaSource,
+  replicaNotes,
+} from "./replicas.ts";
 import { parseRestartLog } from "./restartlog.ts";
 import { isUnwrappedAuth } from "./rls.ts";
 import { type Analysis, type DataApiPathUsage, MetricSample, type SqlRow } from "./schemas.ts";
@@ -53,6 +61,9 @@ export async function collect(
     // every page). Requires superuser SQL + amcheck already installed; pg-analyser
     // never CREATEs the extension.
     amcheck?: boolean | "heap";
+    // Read replicas to probe over their own connections (--replica-db-url;
+    // work-pg-analyser#53). collect() closes them when the probe is done.
+    replicas?: ReplicaSource[];
   } = {},
 ): Promise<Analysis> {
   // No-PAT mode: transport == null. No Supabase Management API at all - a
@@ -273,6 +284,20 @@ export async function collect(
     const schema = first && typeof first.schema === "string" ? first.schema : undefined;
     sqlQ = { ...QUERIES, ...withPgssSchema(schema) };
   }
+
+  // Read replicas (work-pg-analyser#53): each replica is probed over its own
+  // connection while the primary's planes run (the two-sample gap overlaps);
+  // the primary contributes its standby rows and, when replicas were given, its
+  // own values of the settings the replicas are compared against.
+  const replicasP = collectReplicas(opts.replicas ?? []);
+  const standbysP = Promise.all([
+    sqlServing
+      ? safe("sql:replicationStandbys", () => runner.run(REPLICATION_STANDBYS_SQL), [])
+      : Promise.resolve([]),
+    sqlServing && opts.replicas?.length
+      ? safe("sql:replicaGucs", () => runner.run(REPLICA_GUCS_SQL), [])
+      : Promise.resolve([]),
+  ]);
 
   const sql = (key: keyof typeof QUERIES) =>
     sqlServing ? safe(`sql:${key}`, () => runner.run(sqlQ[key]), []) : Promise.resolve([]);
@@ -1181,6 +1206,12 @@ export async function collect(
       };
   }
 
+  const [replicationStandbys, replicaGucs] = await standbysP;
+  const replicas = await replicasP;
+  const hiddenNote = hiddenStandbyNote(replicationStandbys);
+  if (hiddenNote) errors.push({ source: "sql:replicationStandbys", message: hiddenNote });
+  errors.push(...replicaNotes(replicas));
+
   const collectionMs = Math.round(performance.now() - startedAt);
   const analysis: Analysis = {
     meta: {
@@ -1297,6 +1328,8 @@ export async function collect(
       preparedXacts,
       xminHolders,
       replicationXmin,
+      replicationStandbys,
+      replicaGucs,
       antiWraparoundVacuums,
       rlsPolicies: rlsClassified,
       rlsPolicyDeps,
@@ -1339,6 +1372,7 @@ export async function collect(
     },
     metrics: { available: metricsText != null, samples },
     trends,
+    replicas,
     contentionEpisodes,
     sync: await syncP,
     narrative: null,

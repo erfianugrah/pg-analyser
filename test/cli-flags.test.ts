@@ -103,3 +103,41 @@ describe("--profile chaining", () => {
     expect(stderr).toContain("--profile expects a value, got nothing");
   });
 });
+
+describe("--replica-db-url", () => {
+  test("is repeatable and shown in help", () => {
+    expect(
+      parseFlags([
+        "analyze",
+        "--replica-db-url",
+        "postgres://a/x",
+        "--replica-db-url",
+        "postgres://b/x",
+      ]).replicaDbUrls,
+    ).toEqual(["postgres://a/x", "postgres://b/x"]);
+    expect(parseFlags(["analyze"]).replicaDbUrls).toEqual([]);
+    expect(run(["--help"]).stdout).toContain("--replica-db-url <connstr>");
+  });
+
+  test("swallowing the next flag fails loud", () => {
+    const { code, stderr } = run(["analyze", "--replica-db-url", "--ref"]);
+    expect(code).toBe(1);
+    expect(stderr).toContain("--replica-db-url expects a value, got '--ref'");
+  });
+
+  test("only analyze and a single-database full take it", () => {
+    const a = run([
+      "snapshot",
+      "--ref",
+      "abcdefghijklmnopqrst",
+      "--replica-db-url",
+      "postgres://u:p@h/d",
+    ]);
+    expect(a.code).toBe(1);
+    expect(a.stderr).toContain("--replica-db-url applies to 'analyze' and 'full' only");
+    expect(a.stderr).not.toContain("u:p@h");
+    const b = run(["full", "--all", "--replica-db-url", "postgres://u:p@h/d"]);
+    expect(b.code).toBe(1);
+    expect(b.stderr).toContain("belongs to ONE primary");
+  });
+});

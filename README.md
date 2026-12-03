@@ -402,6 +402,30 @@ live database.
 > `--amcheck`. If the extension is absent, pg-analyser records a clear collection
 > note (naming the `supabase_admin` requirement) rather than failing.
 
+#### Read replicas
+
+On both SQL tiers the primary's `pg_stat_replication` gives one finding,
+`replica_replay_lag` (replay lag and bytes behind per standby, split into
+not-sent / not-flushed / not-replayed). Its state, LSN and lag columns are NULL
+unless the role is a superuser or a member of `pg_read_all_stats` (`pg_monitor`
+includes it); a note says so when walsenders are hidden. To read a replica itself,
+pass its connstring, repeatable, to `analyze` or a single-database `full`:
+
+```bash
+pg-analyser analyze --ref <ref> --db-url "$PRIMARY" --replica-db-url "$REPLICA"
+```
+
+Each replica is probed read-only (the connstring is never stored; the report
+keeps an ordinal label and the host): recovery conflicts by type, replay state
+sampled twice a few seconds apart (`PG_ANALYSER_REPLICA_SAMPLE_MS`, default 3000)
+so a stall is told from an idle primary, temp-file volume, and the settings that
+must match the primary. Findings: `replica_recovery_conflicts`,
+`replica_replay_stalled`, `replica_settings_diverge` and
+`replica_hot_standby_params_low` (high: a replica below the primary on
+`max_connections`, `max_worker_processes`, `max_wal_senders`,
+`max_locks_per_transaction` or `max_prepared_transactions` cannot keep replaying).
+A replica that is unreachable or not in recovery is a collection note.
+
 #### Multiple databases
 
 `--db-url` is repeatable, and there's a gitignored config file. `full` sweeps

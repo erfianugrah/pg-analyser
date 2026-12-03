@@ -281,6 +281,65 @@ export const SyncStatus = z.object({
 });
 export type SyncStatus = z.infer<typeof SyncStatus>;
 
+/**
+ * One read replica probed over --replica-db-url (replicas.ts). The connstring is
+ * never stored: `label` is an ordinal and `host` the connstring's host only.
+ * Timestamps and LSNs are text; counters are numbers.
+ */
+export const ReplicaSnapshot = z.object({
+  label: z.string(),
+  host: z.string().nullable(),
+  collectedAt: z.string(),
+  /** null = the first probe failed (unreachable, auth); see errors. */
+  inRecovery: z.boolean().nullable(),
+  serverVersion: z.string().nullable(),
+  /** pg_is_wal_replay_paused(): a pause has been requested. */
+  paused: z.boolean().nullable(),
+  /** wait_event_type:wait_event of the startup (replay) process; null when hidden. */
+  startupWait: z.string().nullable(),
+  /** Gap between the two samples, in ms. */
+  sampleGapMs: z.number(),
+  /** Received / replayed LSNs, one entry per sample, oldest first. */
+  samples: z.array(
+    z.object({
+      receiveLsn: z.string().nullable(),
+      replayLsn: z.string().nullable(),
+      replayTsAgeS: z.number().nullable(),
+    }),
+  ),
+  /** pg_stat_database_conflicts for the connected database. */
+  conflicts: z
+    .object({
+      tablespace: z.number(),
+      lock: z.number(),
+      snapshot: z.number(),
+      bufferpin: z.number(),
+      deadlock: z.number(),
+      activeLogicalslot: z.number(),
+    })
+    .nullable(),
+  /** pg_stat_database temp files + the stats window they cover. */
+  stats: z
+    .object({
+      tempFiles: z.number(),
+      tempBytes: z.number(),
+      windowDays: z.number().nullable(),
+      statsReset: z.string().nullable(),
+    })
+    .nullable(),
+  settings: z.array(
+    z.object({
+      name: z.string(),
+      setting: z.string(),
+      unit: z.string().nullable(),
+      source: z.string().nullable(),
+      bootVal: z.string().nullable(),
+    }),
+  ),
+  errors: z.array(z.string()),
+});
+export type ReplicaSnapshot = z.infer<typeof ReplicaSnapshot>;
+
 export const Analysis = z.object({
   meta: z.object({
     ref: z.string(),
@@ -501,6 +560,11 @@ export const Analysis = z.object({
     xminHolders: SqlRows.default([]),
     // Standby replicas via hot_standby_feedback. Back-compat default.
     replicationXmin: SqlRows.default([]),
+    // Standbys seen from the primary (pg_stat_replication: state, lag stages)
+    // and the primary's own values of the replica-relevant GUCs, read only when
+    // --replica-db-url is given (work-pg-analyser#53). Back-compat defaults.
+    replicationStandbys: SqlRows.default([]),
+    replicaGucs: SqlRows.default([]),
     // Forced anti-wraparound autovacuum workers in flight. Back-compat default.
     antiWraparoundVacuums: SqlRows.default([]),
     rlsPolicies: SqlRows,
@@ -804,6 +868,8 @@ export const Analysis = z.object({
     samples: z.array(MetricSample),
   }),
   trends: z.array(TrendSeries),
+  // Replicas probed over --replica-db-url (replicas.ts). Back-compat default.
+  replicas: z.array(ReplicaSnapshot).default([]),
   // Contention episodes from the native-resolution Prometheus incident scan
   // (Check 2 of the lock-contention plan). Separate from `trends` (which is the
   // downsampled 30d pass); empty when no Prometheus is configured or no burst
