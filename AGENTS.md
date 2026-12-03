@@ -643,6 +643,28 @@ src/
                  cut_off, restart_crash_recovery, the all-clean positive and a
                  "No restart in the scanned server log (span)" line. Verified
                  end to end on a local PG 18.6 cluster (clean + immediate stop).
+  (2026-12-03)   Support-sweep detector modules, each a pure finding builder
+                 wired by one call in deriveFindings (facts under "2026-12-03
+                 additions"): collation.ts collation_version_mismatch;
+                 corruptionlog.ts server_log_corruption_signature (third
+                 logGrepQuery alternative); locktable.ts lock_table_headroom /
+                 lock_table_exhausted / pred_lock_headroom (drill
+                 #lockcapacity); configstate.ts config_pending_restart /
+                 config_file_errors / config_sized_params_default; sizegap.ts
+                 db_size_unaccounted + table_bloat rewrite headroom;
+                 maintsignals.ts + maintsql.ts autovacuum_disabled_table /
+                 session_timeout_broad / notify_queue_filling; rolesignals.ts +
+                 managedroles.ts privileged_custom_role /
+                 cron_job_unusual_owner / extension_table_anon_writable
+                 (SERVICE_SQL now labels Data API, Realtime and every other
+                 role by name); slru.ts multixact_slru_misses; restartlog.ts
+                 crash attribution; replicas.ts replica_replay_lag /
+                 replica_replay_stalled / replica_recovery_conflicts /
+                 replica_settings_diverge / replica_hot_standby_params_low
+                 (repeatable --replica-db-url, analyze and single-database
+                 full only, connstring never stored); diskthroughput.ts
+                 disk_throughput_high; freezelog.ts now owns
+                 wraparound_log_warning.
   store.ts       SQLite history store (bun:sqlite): `snapshot` appends full
                  Analysis + denormalized metric_samples/sql_scalars; keyed by
                  ref at ~/.pg-analyser/history.db; prune to retention. Also holds
@@ -807,6 +829,91 @@ src/
   exports stay gitignored.
 
 ## Verified upstream facts (Supabase, 2026-07)
+
+2026-12-03 additions (support-sweep detectors, work-pg-analyser#51-#59; plan
+docs/plans/2026-12-03-support-sweep-detectors.md; each shape run on throwaway
+postgres 15/17/19 containers, the Supabase 17.11 image where platform roles
+matter, and the Postgres source of the versions named):
+
+- **Freeze warnings changed wording in PG16** (vacuum.c REL_15 vs REL_16/17):
+  "oldest xmin / oldest multixact is far in the past" became "cutoff for
+  removing and freezing tuples / cutoff for freezing multixacts is far in the
+  past". It is logged per VACUUM of each relation once the horizon is older
+  than autovacuum_freeze_max_age (PG15: minus Min(freeze_min_age, max_age/2)),
+  far short of the wrap limit; the wrap warning ("must be vacuumed within N
+  transactions" / "before N more MultiXactIds") starts 40M before the limit
+  on PG14-18 and 100M on PG19 (work-pg-analyser#60). freezelog.ts reads both
+  wordings, the multixact variants and csvlog; the cutoff warning alone is MED
+  unless the measured remaining of the same kind is at freezeWarnRemaining.
+- **Collation version drift** (collation.ts): a NULL recorded version means
+  "not tracked" (Debian template0; PG17's 'default' pseudo-collation, oid 100,
+  always NULL), so the planes require recorded IS NOT NULL. Indexes on the
+  database default collation have no pg_depend row and are read from
+  pg_index.indcollation. A mismatched template1 makes plain CREATE DATABASE
+  fail; TEMPLATE template0 still works. REFRESH COLLATION VERSION only rewrites
+  the recorded version: bt_index_check, REINDEX INDEX CONCURRENTLY, then
+  REFRESH. PG14 has neither datcollversion nor the database function.
+- **Corruption signatures in the server log** (corruptionlog.ts): a tuple
+  hinted committed whose xmin pg_xact records as aborted made VACUUM (FREEZE)
+  raise "uncommitted xmin N needs to be frozen" (XX001) while verify_heapam
+  returned zero rows (REL_17 verify_heapam.c trusts a committed hint outside
+  an update chain), so a clean amcheck does not clear the finding. XX000 is
+  the default code of any ERROR and counts only with a known message.
+- **Lock table** (locktable.ts): slots = max_locks_per_transaction x
+  (MaxBackends + max_prepared_transactions) (lock.c NLOCKENTS); MaxBackends
+  is not a GUC: max_connections + autovacuum workers (autovacuum_worker_slots
+  from PG18) + max_worker_processes + max_wal_senders + 1 (PG<=16) or 2
+  (PG17+). The regular table is not a hard line (held ~1.8x nominal on PG17
+  at max_connections 20); the predicate table is (failed at exactly N on PG15,
+  17, 19). A DROP of a table with a serial key and a TOAST column holds 9
+  entries. Hint wording: PG15 unquoted, PG17+ quoted.
+- **Configuration state** (configstate.ts): a postmaster-context parameter
+  removed from every file keeps its running value with pending_restart and a
+  NULL-name pg_file_settings row; runtime parameters revert to boot_val on
+  reload. A syntax error, unknown name or missing include stops the whole load
+  ("no changes were applied"); any error is fatal at server start. "At stock"
+  is setting = boot_val, not source = 'default'. pg_file_settings is
+  superuser-only (gated like hbaRules).
+- **Database size gap** (sizegap.ts): a healthy pg_database_size minus all
+  relation forks (shared catalogs excluded) is ~161-163 KB on PG15-19 and did
+  not grow with 120k relations. kill -9 of a VACUUM FULL backend left a 151 MB
+  file no relation owns after crash recovery; an uncommitted rewrite's new
+  file matches the same shape, so orphan files are candidates, not proof.
+- **Maintenance signals** (maintsignals.ts, maintsql.ts):
+  autovacuum_enabled=false skips the table except the anti-wraparound run;
+  transaction_timeout (PG17+) and idle_session_timeout (PG14+) end the session
+  (FATAL 25P04 / 57P05); a LISTEN + BEGIN session has NULL backend_xmin, so
+  the NOTIFY queue holder is invisible to xminHolders. REINDEX and REINDEX
+  CONCURRENTLY do NOT reset idx_scan on PG13-19; only DROP + CREATE does.
+- **Roles and extension tables** (rolesignals.ts, managedroles.ts): with
+  PostGIS created in public on the platform image, spatial_ref_sys is owned by
+  supabase_admin and anon holds arwdDxtm through supabase_admin's default
+  privileges; REVOKE as postgres prints "no privileges could be revoked" and
+  changes nothing, and ENABLE RLS fails ("must be owner"). Created in schema
+  extensions, it carries no anon grant; postgis is not relocatable. A
+  CONNECTION LIMIT is never enforced for superusers. cron.job has RLS.
+- **MultiXact SLRU and crash attribution** (slru.ts, restartlog.ts):
+  pg_stat_slru rows are MultiXactMember/MultiXactOffset on PG15-16 and
+  multixact_member/multixact_offset on PG17+, each with its own stats_reset.
+  LogChildExit's "Failed process was running" text is the process's last
+  reported statement; only the first word from a closed replication/utility
+  set is kept, never statement text.
+- **Read replicas** (replicas.ts): pg_stat_replication state/LSN/lag columns
+  are NULL unless the role is superuser or in pg_read_all_stats (pg_monitor
+  includes it; pg_read_all_data does not). A replica below the primary on a
+  hot-standby parameter aborts at start ("recovery aborted because of
+  insufficient parameter settings"); a running one logs "hot standby is not
+  possible" and PAUSES while the primary still lists it as streaming, so only
+  the --replica-db-url probe sees it. hot_standby_feedback stops snapshot
+  conflicts, not a VACUUM truncation's lock conflict. Stall detection uses
+  received vs replayed LSN, never pg_last_xact_replay_timestamp age (grows on
+  an idle primary).
+- **Disk throughput** (diskthroughput.ts): Supabase's per-size throughput
+  numbers are floors over every instance configuration of a size ("the actual
+  limits of a given project can be higher", packages/shared-data), and no
+  collected field names the instance type, so disk_throughput_high compares
+  with the provisioned gp3 value only (work-pg-analyser#59 stays open for the
+  instance cap).
 
 2026-12-02 additions (perf review of a PG 19 no-PAT run; work-pg-analyser#42,
 #43, #44; the SQL shapes re-run on a PG 18.7 scratch cluster and the real PG 19
