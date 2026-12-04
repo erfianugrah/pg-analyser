@@ -887,8 +887,10 @@ the lab did not run):
   stored text (observed on 17.12); `QUERIES.vectorStatements` squeezes
   `'[0.1,0.2,...]'` to `'[..]'` before cutting the text at 1000 chars (the
   top-N planes cut at 160). The `<->` / `<#>` operators are also PostGIS and
-  pg_trgm operators, so a statement counts only when it names a table with an
-  hnsw/ivfflat index in `vectorIndexes`.
+  pg_trgm operators, so `vector_query_no_index_shape` counts a statement only
+  when it names a table with an hnsw/ivfflat index in `vectorIndexes`;
+  `filtered_vector_query` requires only that some vector index exists, so it
+  can fire on a pg_trgm statement (work-pg-analyser#72).
 - **Corroboration by blocks.** `shared_blks_hit + shared_blks_read` per call
   against `pg_table_size / 8192`: the lab's shape read 20,000 of the table's
   20,000 blocks. `vector_query_no_index_shape` is attribution (low) from the
@@ -898,8 +900,10 @@ the lab did not run):
   "Added support for iterative index scans"; README sets `hnsw.iterative_scan`
   to `strict_order` or `relaxed_order`, `ivfflat.iterative_scan` to
   `relaxed_order`) is where the remedy starts; `filtered_vector_query` names it
-  only when `extensions` shows a version >= 0.8.0, says to upgrade below it, and
-  says the version was not collected when it is missing. Lab, 4% filter:
+  for a table with a global HNSW index only when `extensions` shows a version
+  >= 0.8.0, says to upgrade below it, and says the version was not collected
+  when it is missing; an ivfflat table gets the `ivfflat.iterative_scan`
+  pointer with no version check. Lab, 4% filter:
   1.5-1.75 of 10 rows and recall 0.13-0.17 without it, 10 rows and recall
   0.89-1 with it at about twice the blocks (1,621-1,789 against 808-840); a
   0.85% filter on the HNSW plan read 4,449-5,019 blocks against 837 on the

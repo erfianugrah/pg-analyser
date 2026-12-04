@@ -256,7 +256,16 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   pgvector ANN-index health (a vector column with no HNSW/IVFFlat index),
   enriched with dimension + storage strategy + an out-of-line flag (EXTENDED
   vectors past ~500 dims are TOASTed, so exact scans de-toast from disk;
-  remediation names HNSW / halfvec / `SET STORAGE PLAIN`)
+  remediation names HNSW / halfvec / `SET STORAGE PLAIN`). Vector-search
+  statements (the `vectorStatements` plane: the top 20 statements with a
+  pgvector distance operator by total time, 1000-character text) are matched
+  for shapes that cannot use the table's ANN index - the distance computed for
+  every row before ORDER BY ... LIMIT (`vector_query_no_index_shape`, a text
+  match on tables of 8 MiB+ with an HNSW/IVFFlat index; only EXPLAIN shows the
+  plan); partial HNSW indexes with `idx_scan` 0 are listed with their bytes
+  (`hnsw_partial_never_scanned`); and a filter on a global HNSW index names
+  `SET hnsw.iterative_scan` when pgvector is 0.8.0 or later. An older
+  `analysis.json` without the plane falls back to the 160-character top-N text.
 - **Metrics-derived signals** - cumulative deadlocks, work_mem spill to disk
   (temp-file rate), and a `postgres_changes` -> Broadcast nudge for realtime at
   scale (swap occupancy is kept as a trend series, not a finding - static swap
@@ -276,7 +285,12 @@ Reports are structured as a pyramid: a ranked **findings summary** (Performance 
 Security / Capacity) with a severity bar up top, a **Resource snapshot**, a
 **Healthy** pass (confirmed-healthy checks, only asserted when actually
 measured), findings, capabilities, infrastructure and PG tuning params, then
-collapsible evidence drill-downs with inline-SVG bar charts. Paused/unreachable projects render an honest degraded
+collapsible evidence drill-downs with inline-SVG bar charts. Five drill-downs
+(collation, server-log corruption, configuration state, database size gap,
+SLRU) render only when a finding cites them, since their planes hold rows on
+every healthy server; the corruption section shows families, SQLSTATEs,
+relations and per-day counts, never log lines, and the configuration section
+redacts credential-like parameter values in SQL. Paused/unreachable projects render an honest degraded
 state, not misleading empties.
 
 Every heuristic is grounded in `docs/heuristics.md` (thresholds cite Supabase/
@@ -379,7 +393,9 @@ endpoint. The connstring is a secret - it's read from the flag/env and never
 written to `analysis.json` (only which tier was used).
 
 The superuser tier also enables checks the read-only user is denied: `pg_wal`
-directory size (`pg_ls_waldir`), `pg_hba` weak-auth rules, measured reclaimable
+directory size (`pg_ls_waldir`), `pg_hba` weak-auth rules, the configuration
+file state (`pg_file_settings`) and the database-directory file scan behind the
+size-gap finding (`pg_ls_dir`), measured reclaimable
 bloat (`pgstattuple_approx` on the 5 largest tables by heap + TOAST of 100 MB or
 more, measuring the TOAST relation too, only when the `pgstattuple` extension is
 already installed; dead tuples are exact, free space approximate; the finding
@@ -785,7 +801,8 @@ bun run src/index.ts report ./reports/myproject
 ```
 
 - Hideable ids are the allowlist in `src/overlay.ts` (`HIDEABLE_SECTIONS`), not
-  every `drill()` id; other ids warn and are ignored. Notes are appended as Markdown.
+  every `drill()` id; other ids (including the five finding-gated drill-downs)
+  warn and are ignored. Notes are appended as Markdown.
 - `--overlay <file>` names one file, so it is refused with `full --all`, several
   `--ref`s, several databases or a `--profile` sweep; use the per-ref files there.
 - Precedence: `--overlay` > `PG_ANALYSER_OVERLAY` > `./pg-analyser.overlays/<ref>.json` >
@@ -846,7 +863,8 @@ starts from an unclean shutdown, a crash or a recovery, so a
 ("no vacuum on record in the ~10d stats window"), and the counter findings
 (unused indexes, cache hit, autovacuum overdue, `seq_scan_heavy`,
 `toast_cache_cold`, `client_backend_writes_high`, `multixact_slru_misses`,
-`statement_timeout_headroom`) carry a low-confidence caveat and a low grade
+`statement_timeout_headroom`, `vector_query_no_index_shape`,
+`hnsw_partial_never_scanned`) carry a low-confidence caveat and a low grade
 below a 7-day window of their own family; `statement_timeout_headroom` keeps
 med when the server log shows cancellations, and the log-only
 `statement_timeout_cancellations` has no window. `stale_table_stats` gets the caveat text but no cap: it is always low

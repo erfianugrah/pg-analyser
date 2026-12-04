@@ -713,7 +713,7 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   // --- Connections ---------------------------------------------------------
   pooler_clients_waiting: {
     clause: "no-panel",
-    why: "pgbouncer_pools_client_waiting_connections is on the scrape and in the metrics allowlist, but buildPanels() charts no pooler panel; add the panel first",
+    why: "pgbouncer_pools_client_waiting_connections is on the scrape (collected whole, no allowlist), but buildPanels() charts no pooler panel; add the panel first",
   },
   direct_conn_high: {
     clause: "no-metric",
