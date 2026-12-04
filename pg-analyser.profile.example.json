@@ -2,7 +2,7 @@
   "noPat": true,
   "trendDays": 30,
   "grafana": {
-    "hostTemplate": "https://grafana-{identifier}.example.com",
+    "hostTemplate": "https://grafana-{region}.example.com",
     "datasourceUid": "REPLACE_WITH_PROMETHEUS_DATASOURCE_UID",
     "matcher": "REPLACE_with_your_scrapers_project_label_selector__e.g__<label>=\"<prefix>-{ref}\"__or__supabase_project_ref=\"{ref}\"__(a wrong/unset matcher matches 0 series; {ref} is substituted per project)",
     "regions": {

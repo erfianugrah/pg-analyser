@@ -205,7 +205,8 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
       served them; the lock-wave tail reads are bounded (<=4 MB/file, <=20
       MB/run) and compressed rotations are skipped. A second pass reads every
       uncompressed file newest-first in 16 MB windows (<=256 MB/run), filtered
-      server-side to restart and statement-timeout-cancellation lines (freeze
+      server-side to restart, statement-timeout-cancellation, corruption,
+      collation-version and lock-table (53200) lines (freeze
       warnings are read from the bounded tails only); cancellations are kept as counts per day and role (finding
       `statement_timeout_cancellations`, folded into
       `statement_timeout_headroom`). **Privacy (lock-wave parser): only parsed counts and reconstructed,
@@ -258,8 +259,9 @@ bun run src/index.ts report <dir>            # draws trends from accumulated sna
   remediation names HNSW / halfvec / `SET STORAGE PLAIN`)
 - **Metrics-derived signals** - cumulative deadlocks, work_mem spill to disk
   (temp-file rate), and a `postgres_changes` -> Broadcast nudge for realtime at
-  scale (swap is kept as a trend series, not a finding - static swap occupancy
-  is not a memory-pressure signal)
+  scale (swap occupancy is kept as a trend series, not a finding - static swap
+  occupancy is not a memory-pressure signal; a sustained swap-in rate feeds
+  `mem_pressure_paging`)
 - **Config** - Postgres version + upgrade drift, disk spec/util, pooler mode, PG tuning params (`pg_settings`)
 - **Inventory** - edge functions (with per-function invocation stats: request
   volume, 5xx rate, execution time), storage buckets + object usage
@@ -280,7 +282,7 @@ state, not misleading empties.
 Every heuristic is grounded in `docs/heuristics.md` (thresholds cite Supabase/
 Postgres sources). An on-by-default, soft-fail **sync check** logs and records
 in `analysis.json` the catalog vintage and whether the vendored advisor lint
-SQL still matches upstream `supabase/splinter`; it skips silently when offline so runs stay
+SQL still matches upstream `supabase/splinter`; offline, it records a "sync check skipped" note and the run carries on, so runs stay
 reproducible (`--no-sync-check` to disable). Live advisor lints are fetched per
 run and are always current.
 
@@ -776,6 +778,7 @@ specific evidence drill-down sections and append reviewer notes, without ever
 touching `analysis.json` or the narrate input.
 
 ```bash
+mkdir -p pg-analyser.overlays
 cp pg-analyser.overlay.example.json pg-analyser.overlays/<ref>.json   # auto-loaded by ref
 # ...or: --overlay path/to/overlay.json  /  PG_ANALYSER_OVERLAY=path/to/overlay.json
 bun run src/index.ts report ./reports/myproject
@@ -836,14 +839,17 @@ is unset they fall back to the pg_stat_statements age and say the table
 counters cannot be dated (`table_write_churn` claims no rate then). Statement
 findings (`statement_timeout_headroom`) use the pg_stat_statements age, and
 `client_backend_writes_high` a third window, `pg_stat_bgwriter.stats_reset`,
-not shown in Infrastructure. Postgres resets counters and vacuum/analyze timestamps when it
+and `multixact_slru_misses` a fourth, the `pg_stat_slru` reset; neither is
+shown in Infrastructure. Postgres resets counters and vacuum/analyze timestamps when it
 starts from an unclean shutdown, a crash or a recovery, so a
 10-day window means "since then", not "ever". Titles say so where it matters
 ("no vacuum on record in the ~10d stats window"), and the counter findings
 (unused indexes, cache hit, autovacuum overdue, `seq_scan_heavy`,
-`toast_cache_cold`, the pg_stat_io and statement_timeout ones) carry a
-low-confidence caveat and a low grade below a 7-day window of their own
-family. `stale_table_stats` gets the caveat text but no cap: it is always low
+`toast_cache_cold`, `client_backend_writes_high`, `multixact_slru_misses`,
+`statement_timeout_headroom`) carry a low-confidence caveat and a low grade
+below a 7-day window of their own family; `statement_timeout_headroom` keeps
+med when the server log shows cancellations, and the log-only
+`statement_timeout_cancellations` has no window. `stale_table_stats` gets the caveat text but no cap: it is always low
 and reports the reset itself, so a short window is its normal case. The report header names the
 pg-analyser version that produced it; if it is behind the tree you are
 reading, rebuild before attributing a finding to a rule.

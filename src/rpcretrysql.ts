@@ -18,7 +18,8 @@
  * (with or without EXCEPTION), and a dollar-quoted code. A code held in a
  * variable (`USING ERRCODE = v_code`) cannot be read from the text.
  *
- * simplify: the match is on text. SQL comments are removed first (a commented-out
+ * simplify: the match is on text; if a report shows a false result from one of the
+ * shapes below, parse prosrc with a PL/pgSQL parser. SQL comments are removed first (a commented-out
  * RAISE is not a raise; a `--` inside a string literal drops the rest of that
  * line, a false negative), a `;` inside a string literal ends the statement
  * early (also a false negative), and a string literal that holds the words

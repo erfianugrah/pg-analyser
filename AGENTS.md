@@ -888,7 +888,7 @@ matter, and the Postgres source of the versions named):
   is setting = boot_val, not source = 'default'. pg_file_settings is
   superuser-only (gated like hbaRules).
 - **Database size gap** (sizegap.ts): a healthy pg_database_size minus all
-  relation forks (shared catalogs excluded) is ~161-163 KB on PG15-19 and did
+  relation forks (shared catalogs excluded) is ~158-163 KB on PG15-19 (158,867 bytes on three hosted PG 17.6 projects, work-pg-analyser#67) and did
   not grow with 120k relations. kill -9 of a VACUUM FULL backend left a 151 MB
   file no relation owns after crash recovery; an uncommitted rewrite's new
   file matches the same shape, so orphan files are candidates, not proof.
@@ -1387,7 +1387,7 @@ PG17 project):
   installs it there; a self-hosted container puts it wherever search_path
   pointed at CREATE EXTENSION time (`public` on the verified DB). Every pgss
   plane is schema-qualified, so collect probes `pg_extension.extnamespace` once
-  (QUERIES.pgssSchema) and rewrites the seven pgss planes (withPgssSchema /
+  (QUERIES.pgssSchema) and rewrites every pgss plane (withPgssSchema /
   PGSS_KEYS). Without the probe the 42P01 folds into safe()'s expected-absence
   and ALL pgss planes silently return empty.
 - **`int2vector::smallint[]` keeps the ZERO-based lower bound** (`[0:1]={1,2}`),
