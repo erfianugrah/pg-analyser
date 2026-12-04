@@ -610,6 +610,14 @@ export const EXCLUSIONS: Record<string, { clause: ExclusionClause; why: string }
   pgvector_unindexed: { clause: "no-metric", why: "pg_index SQL; no metric family" },
   vector_index_economics: { clause: "no-metric", why: "pg_index/pg_class SQL; no metric family" },
   filtered_vector_query: { clause: "no-metric", why: "pg_stat_statements SQL; no metric family" },
+  vector_query_no_index_shape: {
+    clause: "no-metric",
+    why: "pg_stat_statements text + pg_index SQL; no metric family",
+  },
+  hnsw_partial_never_scanned: {
+    clause: "no-metric",
+    why: "pg_stat_user_indexes SQL; no metric family",
+  },
   queue_poll_pressure: { clause: "no-metric", why: "pg_stat_statements SQL; no metric family" },
   recursive_cte_heavy: { clause: "no-metric", why: "pg_stat_statements SQL; no metric family" },
   checkpoint_pressure_counters: {

@@ -50,6 +50,17 @@ describe("perf query set is read-only", () => {
     expect(QUERIES.tableStatsResetAge).not.toContain("pg_stat_statements");
   });
 
+  test("vectorStatements keeps distance-operator statements, squeezes vector literals, cuts at 1000 chars", () => {
+    const q = QUERIES.vectorStatements;
+    expect(PGSS_KEYS).toContain("vectorStatements");
+    expect(q).toContain("extensions.pg_stat_statements");
+    expect(q).toContain("<(=>|->|#>|");
+    expect(q).toContain("blks_per_call");
+    expect(q).toContain(", 1000)");
+    expect(q).toContain("'[..]'");
+    expect(withPgssSchema("public").vectorStatements).toContain('"public".pg_stat_statements');
+  });
+
   test("jitTopStatements counts all four JIT compile phases", () => {
     // Review 2026-11-30 F11: inlining + optimization were missing and are often
     // the larger part (PG17 probe: 37.1 + 30.3 ms vs 0.5 + 29.5 ms).

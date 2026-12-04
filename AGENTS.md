@@ -672,6 +672,16 @@ src/
                  full only, connstring never stored); diskthroughput.ts
                  disk_throughput_high; freezelog.ts now owns
                  wraparound_log_warning.
+  vectorshapes.ts pgvector findings from collected data (2026-12-04): the pure
+                 text matcher `noIndexShapes` (MATERIALIZED CTE / OFFSET
+                 subquery / ORDER BY a constant minus the distance), then
+                 `vector_query_no_index_shape`, `hnsw_partial_never_scanned` and
+                 the `filtered_vector_query` finding (moved here from findings.ts,
+                 now with the version-gated iterative-scan advice), returned by
+                 `vectorShapeFindings` and wired by one call. Reads
+                 `vectorStatements` (own plane: 1000-char text, blocks per call;
+                 the 160-char top-N planes are the fallback) and
+                 `vectorIndexes`. Facts: "2026-12-04 additions".
   store.ts       SQLite history store (bun:sqlite): `snapshot` appends full
                  Analysis + denormalized metric_samples/sql_scalars; keyed by
                  ref at ~/.pg-analyser/history.db; prune to retention. Also holds
@@ -837,6 +847,61 @@ src/
 
 ## Verified upstream facts (Supabase, 2026-07)
 
+2026-12-04 additions (pgvector query shapes; src/vectorshapes.ts, the
+`vectorStatements` plane; measured in a local Docker lab on
+`pgvector/pgvector:0.8.7-pg17` = PostgreSQL 17.12 + pgvector 0.8.7, 100,000 x
+384 rows, 8 loads of the dataset, plus a 40,000 x 16 EXPLAIN check of the shapes
+the lab did not run):
+
+- **Which shapes lose the HNSW index.** The distance computed for every row
+  before `ORDER BY ... LIMIT`: a `MATERIALIZED` CTE whose select list returns the
+  distance (S2), a subquery returning it with `OFFSET 0` (S5), `ORDER BY 1 -
+  (a <=> b) DESC` (S7): no index in 8 of 8 loads, 20,000-20,112 shared blocks against
+  778-810, medians 21.55-27.76 / 17.21-21.63 / 12.3-16.24 ms against 1.06-1.6
+  ms for the plain query (16.5-21.9x for S2 per load, warm cache, host load 12-22
+  on 10 CPUs). The keyword is not the cause: a MATERIALIZED CTE with ORDER BY and
+  LIMIT inside (S6), NOT MATERIALIZED (S3), a plain subquery (S4) and a bare
+  distance with a WHERE threshold (S8) used the index. EXPLAIN on a 40,000-row
+  table added: the output-alias form (`SELECT 1 - (a <=> q) AS s ... ORDER BY s
+  DESC`) and the parenthesised expression are seq scans like S7; `OFFSET 5` fences
+  like `OFFSET 0`; a keyword-less CTE referenced once is inlined (index) and
+  referenced twice is materialized (seq scan, not detected); a similarity column
+  in the select list with the bare distance in ORDER BY keeps the index, and so
+  does a `1 - distance` threshold in WHERE; a filtered MATERIALIZED CTE used the
+  filter column's B-tree. The pgvector README's own iterative-scan CTE (ORDER BY
+  the alias with LIMIT inside) kept the index.
+- **pg_stat_statements text.** Constants become `$n` (`OFFSET 0` -> `offset
+  $2`, `1 - (x <=> y)` -> `$1 - (x <=> $2)`), so the stored text cannot tell
+  OFFSET 0 from OFFSET 20. When ORDER BY repeats a select-list expression that
+  carries a quoted vector literal, the repeated copy keeps the literal in the
+  stored text (observed on 17.12); `QUERIES.vectorStatements` squeezes
+  `'[0.1,0.2,...]'` to `'[..]'` before cutting the text at 1000 chars (the
+  top-N planes cut at 160). The `<->` / `<#>` operators are also PostGIS and
+  pg_trgm operators, so a statement counts only when it names a table with an
+  hnsw/ivfflat index in `vectorIndexes`.
+- **Corroboration by blocks.** `shared_blks_hit + shared_blks_read` per call
+  against `pg_table_size / 8192`: the lab's shape read 20,000 of the table's
+  20,000 blocks. `vector_query_no_index_shape` is attribution (low) from the
+  text alone and med only with >= 10 calls and >= half the table's blocks read
+  per call (`THRESHOLDS.vectorShape*`, ours) outside a short statement window.
+- **Filter on a global HNSW index.** pgvector 0.8.0 (2024-10-30, CHANGELOG
+  "Added support for iterative index scans"; README sets `hnsw.iterative_scan`
+  to `strict_order` or `relaxed_order`, `ivfflat.iterative_scan` to
+  `relaxed_order`) is where the remedy starts; `filtered_vector_query` names it
+  only when `extensions` shows a version >= 0.8.0, says to upgrade below it, and
+  says the version was not collected when it is missing. Lab, 4% filter:
+  1.5-1.75 of 10 rows and recall 0.13-0.17 without it, 10 rows and recall
+  0.89-1 with it at about twice the blocks (1,621-1,789 against 808-840); a
+  0.85% filter on the HNSW plan read 4,449-5,019 blocks against 837 on the
+  B-tree plan.
+- **Partial HNSW indexes.** `hnsw_partial_never_scanned`: 40 of 50 per-tenant
+  partial indexes were never scanned and held 70,123,520 of 205,373,440 bytes
+  (the one global index: 204,808,192); a generic plan (`force_generic_plan`)
+  scanned the global index; `idx_scan` survives REINDEX, REINDEX CONCURRENTLY,
+  VACUUM FULL and a clean restart and is zeroed by DROP + CREATE, create
+  concurrently + rename, a single-table counter reset and crash recovery. The
+  counter gives no index age and is per server (a replica counts its own scans).
+
 2026-12-03 additions (support-sweep detectors, work-pg-analyser#51-#59; plan
 docs/plans/2026-12-03-support-sweep-detectors.md; each shape run on throwaway
 postgres 15/17/19 containers, the Supabase 17.11 image where platform roles
@@ -958,7 +1023,10 @@ matter, and the Postgres source of the versions named):
   with PgBouncer maxwait 0 and a server connection logging in on its pool,
   now low unless a waiting pool's maxwait is >= 1 s (src/poolerwait.ts;
   PgBouncer SHOW POOLS docs: maxwait is the oldest queued client's wait in
-  seconds, sv_login is servers logging in).
+  seconds, sv_login is servers logging in). The grade is per pool: a waiting
+  pool with no maxwait sample next to a pool with maxwait 0 is med (an unknown
+  wait is not a short one); low needs every waiting pool to have a sample under
+  1 s.
 
 2026-12-02 additions (perf review of a PG 19 no-PAT run; work-pg-analyser#42,
 #43, #44; the SQL shapes re-run on a PG 18.7 scratch cluster and the real PG 19

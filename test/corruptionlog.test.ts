@@ -664,6 +664,7 @@ function emptyAnalysis(): Analysis {
       hotUpdates: [],
       tableChurn: [],
       timeoutRisk: [],
+      vectorStatements: [],
       publicSchemaCreate: [],
       secdefTriggerFns: [],
       replicationSlots: [],

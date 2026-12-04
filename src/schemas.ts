@@ -551,6 +551,9 @@ export const Analysis = z.object({
     // an older analysis.json lacks both, so the findings skip.
     tableChurn: SqlRows.default([]),
     timeoutRisk: SqlRows.default([]),
+    // Statements with a pgvector distance operator, longer text and blocks per
+    // call (src/vectorshapes.ts). Back-compat default: absent = not measured.
+    vectorStatements: SqlRows.default([]),
     // Collation version drift (work-pg-analyser#52), PG15+ only (empty below
     // it and on an older analysis.json): every database's recorded vs actual
     // collation version, collation objects whose recorded version differs, and

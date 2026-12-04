@@ -76,6 +76,7 @@ function base(): Analysis {
       configState: [],
       fileSettings: [],
       timeoutRisk: [],
+      vectorStatements: [],
       collationDb: [],
       collationObjects: [],
       collationDefaultIndexes: [],
@@ -1641,6 +1642,37 @@ describe("deriveFindings", () => {
     a.metrics.samples = [pool("pgbouncer_pools_client_waiting_connections", 2)];
     const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
     expect(f?.severity).toBe("med");
+  });
+
+  // Grading looked at the pools that had a maxwait sample
+  // only, so a waiting pool with no maxwait (unknown wait) next to a pool with
+  // maxwait 0 read as "every wait under a second" and graded low, while the
+  // same unknown pool alone graded med. Grade per pool.
+  test("pooler_clients_waiting: a waiting pool with no maxwait beside a maxwait-0 pool stays med", () => {
+    const a = base();
+    a.metrics.samples = [
+      pool("pgbouncer_pools_client_waiting_connections", 2, "authenticator"),
+      pool("pgbouncer_pools_client_waiting_connections", 1),
+      pool("pgbouncer_pools_client_maxwait_seconds", 0),
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
+    expect(f?.severity).toBe("med");
+    expect(f?.title).not.toContain("under 1 s");
+    expect(f?.evidence).toContain("authenticator");
+    expect(f?.evidence).toContain("no maxwait");
+  });
+
+  test("pooler_clients_waiting: every waiting pool with a maxwait under 1 s is low", () => {
+    const a = base();
+    a.metrics.samples = [
+      pool("pgbouncer_pools_client_waiting_connections", 2, "authenticator"),
+      pool("pgbouncer_pools_client_maxwait_seconds", 0, "authenticator"),
+      pool("pgbouncer_pools_client_waiting_connections", 1),
+      pool("pgbouncer_pools_client_maxwait_seconds", 0),
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "pooler_clients_waiting");
+    expect(f?.severity).toBe("low");
+    expect(f?.title).toContain("under 1 s");
   });
 
   test("idle-in-transaction disabled flagged", () => {
@@ -3619,6 +3651,40 @@ describe("pgvector / query-shape findings (2026-08 vectors)", () => {
     const f = deriveFindings(a).find((x) => x.heuristicId === "filtered_vector_query");
     expect(f?.severity).toBe("low");
     expect(f?.evidence).toContain("embedding <=>");
+  });
+
+  test("vector shape findings are wired into deriveFindings (src/vectorshapes.ts)", () => {
+    const a = base();
+    a.sql.vectorIndexes = [
+      {
+        schema: "public",
+        table: "items",
+        column: "embedding",
+        method: "hnsw",
+        index: "items_hnsw",
+        index_bytes: 200 * 1024 * 1024,
+        index_size: "200 MB",
+        table_bytes: 160 * 1024 * 1024,
+        idx_scan: 0,
+        definition:
+          "CREATE INDEX items_hnsw ON public.items USING hnsw (embedding vector_cosine_ops)",
+      },
+    ];
+    a.sql.vectorStatements = [
+      {
+        queryid: "7",
+        calls: 400,
+        total_ms: 9000,
+        mean_ms: 22,
+        blks_per_call: 20000,
+        query:
+          "with x as materialized (select id, embedding <=> $1 as d from items) select id from x order by d limit $2",
+      },
+    ];
+    const f = deriveFindings(a).find((x) => x.heuristicId === "vector_query_no_index_shape");
+    expect(f?.severity).toBe("med");
+    expect(f?.category).toBe("Performance");
+    expect(f?.docUrl).toBeTruthy();
   });
 
   test("filtered_vector_query: no ANN indexes -> suppressed (pgvector_unindexed covers it)", () => {

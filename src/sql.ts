@@ -32,6 +32,7 @@ export const PGSS_KEYS = [
   "topByWal",
   "jitTopStatements",
   "timeoutRisk",
+  "vectorStatements",
 ] as const;
 
 // Rewrite the pgss planes for a resolved extension schema. The schema comes
@@ -686,6 +687,35 @@ export const QUERIES = {
       and query !~* '${NOT_APP_STATEMENT}'
       and calls >= 20
     order by temp_blks_written desc, shared_blks_read desc, stddev_exec_time desc
+    limit 20`,
+
+  // Every app statement that carries a pgvector distance operator (<=> <-> <#>
+  // <+> <~> <%>), by total time: the text source of vector_query_no_index_shape
+  // and filtered_vector_query (src/vectorshapes.ts). The top-N planes cut the text
+  // at 160 chars, which hides the ORDER BY of a CTE-wrapped search, and rank by
+  // time, calls or I/O, so a vector statement can miss all three. Here the text
+  // is cut at 1000 chars after a quoted vector literal ('[0.1,0.2,...]', which
+  // pg_stat_statements leaves in the text when ORDER BY repeats a select-list
+  // expression) is squeezed to '[..]'. blks_per_call is shared hit + read blocks
+  // per call, for comparison with the table's own blocks (a full read). The
+  // operators are also PostGIS and pg_trgm operators: the finding keeps only
+  // statements that name a table with an hnsw/ivfflat index. Read-only SELECT,
+  // runs on both tiers like the other pgss planes.
+  vectorStatements: /* sql */ `
+    select
+      queryid::text as queryid,
+      calls,
+      round(total_exec_time::numeric, 1) as total_ms,
+      round(mean_exec_time::numeric, 2) as mean_ms,
+      round((rows::numeric / nullif(calls, 0))::numeric, 1) as rows_per_call,
+      round(((shared_blks_hit + shared_blks_read)::numeric / nullif(calls, 0))::numeric, 0) as blks_per_call,
+      ${RPC_FN_SQL} as rpc_fn,
+      left(regexp_replace(regexp_replace(query, '''\\[[-0-9eE.,+ ]*\\]''', '''[..]''', 'g'), '\\s+', ' ', 'g'), 1000) as query
+    from extensions.pg_stat_statements
+    where ${APP_QUERY}
+      and query !~* '${NOT_APP_STATEMENT}'
+      and query ~ '<(=>|->|#>|\\+>|~>|%>)'
+    order by total_exec_time desc
     limit 20`,
 
   // Statements close to their role's effective statement_timeout

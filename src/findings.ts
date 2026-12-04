@@ -44,6 +44,7 @@ import {
 import { timeoutRiskFinding } from "./stmttimeout.ts";
 import { tableChurnFinding } from "./tablechurn.ts";
 import { topQueryFinding } from "./topquery.ts";
+import { vectorShapeFindings } from "./vectorshapes.ts";
 
 export { parseIntervalDays };
 
@@ -3521,7 +3522,6 @@ export function deriveFindings(a: Analysis): Finding[] {
     });
   }
 
-  const VECTOR_OP = /(<=>|<->|<#>|<\+>|<~>|<%>)/;
   const seen = new Set<string>();
   const uniq = (rows: typeof stmtRows) =>
     rows.filter((r) => {
@@ -3531,26 +3531,9 @@ export function deriveFindings(a: Analysis): Finding[] {
       return true;
     });
 
-  // Filtered vector search: distance operator + WHERE while ANN indexes exist.
-  // A filter can silently defeat the hnsw/ivfflat index (post-filter under-
-  // recall or exact-scan fallback; CTE materialization blocks pushdown).
-  seen.clear();
-  const filteredVec = uniq(stmtRows).filter(
-    (r) => VECTOR_OP.test(String(r.query)) && /\bwhere\b/i.test(String(r.query)),
-  );
-  if (filteredVec.length && a.sql.vectorIndexes.length) {
-    out.push({
-      severity: "low",
-      category: "Performance",
-      title: `${filteredVec.length} filtered vector-search statement${filteredVec.length === 1 ? "" : "s"} in the top queries - verify the ANN index survives the filter`,
-      anchor: "#outliers",
-      evidence: filteredVec
-        .slice(0, 3)
-        .map((r) => `${r.mean_ms}ms mean: ${String(r.query).slice(0, 110)}`)
-        .join(" | "),
-      ...meta("filtered_vector_query"),
-    });
-  }
+  // pgvector statement shapes, filtered vector search (iterative-scan remedy)
+  // and never-scanned partial HNSW indexes (src/vectorshapes.ts).
+  out.push(...vectorShapeFindings(a));
 
   // Queue-poll loops: SELECT ... FOR UPDATE [SKIP LOCKED] that dominates calls
   // or time. The poll re-scans a shrinking candidate set; a partial index on

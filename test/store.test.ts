@@ -72,6 +72,7 @@ function makeAnalysis(opts: {
       configState: [],
       fileSettings: [],
       timeoutRisk: [],
+      vectorStatements: [],
       collationDb: [],
       collationObjects: [],
       collationDefaultIndexes: [],

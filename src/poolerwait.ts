@@ -9,9 +9,10 @@
  * client with maxwait 0 has waited under a second; with a server connection
  * logging in on the same pool (`server_login_connections`) it is a connection
  * being opened, not a queue (work-pg-analyser#67: one storage client, maxwait
- * 0, one server logging in, graded MED). So the grade is med only when a pool
- * with waiting clients has a maxwait of at least `poolerMaxWaitMedS`, or when
- * the scrape carries no maxwait at all (the old behaviour).
+ * 0, one server logging in, graded MED). So the grade is med when ANY pool
+ * with waiting clients has a maxwait of at least `poolerMaxWaitMedS` or no
+ * maxwait sample (an unknown wait is not a short one); it is low only when
+ * every waiting pool has a maxwait below the threshold.
  */
 import type { Finding } from "./findings.ts";
 import { meta, THRESHOLDS } from "./heuristics.ts";
@@ -55,23 +56,29 @@ export function poolerWaitFinding(a: Analysis): Finding | null {
   // Title count: the busiest pool, as before (the metric is per pool).
   const waiting = Math.max(...waitingPools.map((p) => p.waiting));
   const known = waitingPools.filter((p) => p.maxwait !== null);
+  const unknown = waitingPools.filter((p) => p.maxwait === null);
   const longest = known.length ? Math.max(...known.map((p) => p.maxwait ?? 0)) : null;
-  const queued = longest === null || longest >= THRESHOLDS.poolerMaxWaitMedS;
+  // Graded per pool: med when ANY waiting pool has a
+  // maxwait at the threshold or no maxwait sample at all. A pool whose wait is
+  // unknown is not evidence of a short wait, so a pool with maxwait 0 beside it
+  // must not pull the grade down.
+  const queued = unknown.length > 0 || (longest ?? 0) >= THRESHOLDS.poolerMaxWaitMedS;
   const describe = (p: Pool) =>
     `${p.label}: ${p.waiting} waiting` +
-    (p.maxwait === null ? "" : `, oldest ${p.maxwait} s`) +
+    (p.maxwait === null ? ", no maxwait sample" : `, oldest ${p.maxwait} s`) +
     (p.login > 0 ? `, ${p.login} server connection${p.login === 1 ? "" : "s"} logging in` : "");
   const plural = waiting === 1 ? "" : "s";
-  const title =
-    longest === null || queued
-      ? `${waiting} client${plural} waiting on the pooler`
-      : `${waiting} client${plural} waiting on the pooler, the oldest under 1 s`;
+  const title = queued
+    ? `${waiting} client${plural} waiting on the pooler`
+    : `${waiting} client${plural} waiting on the pooler, the oldest under 1 s`;
   const note =
     longest === null
       ? " The scrape has no maxwait, so how long they waited is unknown."
-      : queued
-        ? ` The oldest has waited ${longest} s.`
-        : " One scrape instant with every wait under a second: a server connection being opened, not a queue. Re-check if it repeats across runs.";
+      : unknown.length > 0
+        ? ` ${unknown.length === 1 ? "One waiting pool has" : `${unknown.length} waiting pools have`} no maxwait sample, so how long ${unknown.length === 1 ? "it" : "they"} waited is unknown${longest >= THRESHOLDS.poolerMaxWaitMedS ? `; the oldest measured wait is ${longest} s` : ""}.`
+        : queued
+          ? ` The oldest has waited ${longest} s.`
+          : " One scrape instant with every wait under a second: a server connection being opened, not a queue. Re-check if it repeats across runs.";
   return {
     severity: queued ? "med" : "low",
     category: "Capacity",

@@ -190,6 +190,21 @@ export const THRESHOLDS = {
    * much index: halving a few MB saves nothing, and a 4.8 MB index on a 4.6 MB
    * table (0.0% of the database) had been titled "dominating storage". */
   vectorIndexEconMinBytes: 1024 ** 3,
+  /** vector_query_no_index_shape (src/vectorshapes.ts): a statement on a table
+   * under this size is skipped (1,024 blocks; derived from the lab's 21.55-27.76
+   * ms over 20,000 blocks, warm cache, that is about 1.1-1.4 ms per 1,000
+   * blocks, too small to act on); med needs at least this many calls
+   * (fewer is a one-off) and blocks read per call of at least this fraction of
+   * the table's own blocks, which an index scan would not read (the lab read
+   * 20,000 of 20,000 blocks for the shape, about 800 with the index). Ours, not
+   * a Postgres number. */
+  vectorShapeMinTableBytes: 8 * 1024 ** 2,
+  vectorShapeMinCalls: 10,
+  vectorShapeReadFrac: 0.5,
+  /** hnsw_partial_never_scanned is med only when the never-scanned partial
+   * indexes hold at least this much, over a known counter window of at least
+   * minStatsWindowDays. Ours. */
+  partialHnswUnusedMedBytes: 1024 ** 3,
   /** The top query's share of DB time escalates to med only when the query
    * also carries this much total exec time in the stats window (ten minutes);
    * a 44% share of an idle database (25 s in a week, measured) is attribution,
@@ -199,9 +214,10 @@ export const THRESHOLDS = {
    * the stats window; fewer is a one-off (a DO block run once for 3.2 s was a
    * MED on a hosted run, work-pg-analyser#67). Ours, not a Postgres number. */
   topQueryEscalateMinCalls: 10,
-  /** pooler_clients_waiting is med when the oldest queued client of a pool has
-   * waited at least this long (PgBouncer maxwait, whole seconds); maxwait 0 is
-   * under a second, a server connection being opened (work-pg-analyser#67). */
+  /** pooler_clients_waiting is med when the oldest queued client of ANY waiting
+   * pool has waited at least this long (PgBouncer maxwait, whole seconds), or a
+   * waiting pool has no maxwait sample; maxwait 0 is under a second, a server
+   * connection being opened (work-pg-analyser#67). */
   poolerMaxWaitMedS: 1,
   /** Sustained PSI stall % (Linux /proc/pressure; fraction of time tasks waited
    * on a resource, from >=2 snapshots / a Prometheus). A truer saturation
@@ -2615,10 +2631,52 @@ export const HEURISTICS: Record<string, Heuristic> = {
     howToVerify:
       "EXPLAIN the flagged statement: the plan must show the ANN index being scanned. If it seq-scans + sorts, restructure: move the vector search into a CROSS JOIN LATERAL against the filtered row set, or use pgvector's iterative index scans (strict_order/relaxed_order) so post-filtering happens inside the scan. Caveat: pg_stat_statements.track=top records only top-level statements - distance queries inside SQL functions are invisible here.",
     whyItMatters:
-      "HNSW/IVFFlat indexes accelerate ORDER BY distance LIMIT k, but a WHERE filter can silently defeat them: Postgres applies the filter as a post-index predicate (returning too few rows) or falls back to an exact scan + sort. Query SHAPES matter too - a WITH/materialized CTE or correlated subquery around the distance ordering blocks index pushdown entirely (measured: a source-filtered vector search went 8.4s -> 0.21s once the materialized CTE was removed). pg_stat_statements shows the statement is slow; only the plan shows why.",
+      "HNSW/IVFFlat indexes accelerate ORDER BY distance LIMIT k, but a WHERE filter is applied after the index scan: the statement can return fewer rows than k (local lab, 100,000 rows, a filter keeping 4% of them: 1.5-1.75 of 10 rows, recall 0.13-0.17), or the planner can pick an exact scan + sort instead. A CTE or subquery around the search that returns the distance for every row gives up the index too (see vector_query_no_index_shape; one measured source-filtered search went 8.4s -> 0.21s once its materialized CTE was removed). pg_stat_statements shows the statement is slow; only the plan shows why.",
     remediation:
-      "EXPLAIN the statement and check the ANN index appears under the filter. If not: rewrite the filter as a LATERAL subquery, drop materialized CTEs around the distance ordering, enable iterative scans (SET hnsw.iterative_scan = 'relaxed_order', added in pgvector 0.8.0), or add a partial ANN index matching a selective constant filter.",
+      "EXPLAIN the statement and check the ANN index appears under the filter. If a filter on a global HNSW index returns too few rows: on pgvector 0.8.0 or later SET hnsw.iterative_scan = relaxed_order (or strict_order to keep exact distance order) in the transaction that runs the query - about twice the blocks of the plain scan at a 4% filter in a local lab; for a filter keeping under about 1% of rows compare with a B-tree on the filter column, which read fewer blocks - or add a partial index matching a constant filter, or partition by the filter column. Keep the distance out of any CTE or subquery that is sorted outside it (vector_query_no_index_shape).",
     docUrl: "https://supabase.com/docs/guides/ai/vector-indexes",
+    reviewed: R,
+  },
+  vector_query_no_index_shape: {
+    id: "vector_query_no_index_shape",
+    plane: "Query",
+    sql: "-- the index serves only the bare distance, ascending, with the LIMIT in the same query block;\n-- a similarity column in the select list keeps it:\nSELECT id, 1 - (embedding <=> $1) AS similarity\nFROM <table>\nORDER BY embedding <=> $1\nLIMIT <k>;\n-- then confirm the plan:\nEXPLAIN (ANALYZE, BUFFERS) <the statement>;\n-- look for an Index Scan using the hnsw/ivfflat index, not a Seq Scan + Sort or a CTE Scan",
+    howToVerify:
+      "EXPLAIN (ANALYZE, BUFFERS) the statement: it should show an Index Scan using the HNSW or IVFFlat index and read a small fraction of the table's blocks, not a Seq Scan of the whole table followed by a Sort or CTE Scan. After the rewrite, pg_stat_statements blocks per call (shared_blks_hit + shared_blks_read, over calls) should fall from about the table's block count to a few hundred, and the index's idx_scan should start to rise.",
+    whyItMatters:
+      "pgvector's HNSW and IVFFlat indexes serve only an index scan ordered by the bare distance operator (ORDER BY embedding <=> $1 LIMIT k). When the distance is computed for every row first - a MATERIALIZED CTE or an OFFSET subquery that returns it as a column, or an ORDER BY on an expression such as 1 - (embedding <=> $1), including through an output alias - the planner scores the whole table and sorts it. In a local Docker lab (pgvector 0.8.7, PostgreSQL 17.12, 100,000 rows x 384 dimensions, 8 loads of the dataset) those shapes used no index in 8 of 8 loads, read 20,000 blocks against about 800 and ran 16.5 to 21.9 times the plain query's median (21.55-27.76 ms against 1.06-1.6 ms on a warm cache); the cost grows with the table. The keyword MATERIALIZED is not the cause: a MATERIALIZED CTE with ORDER BY and LIMIT inside kept the index. A selective WHERE inside the CTE shrinks the work (the lab's filtered CTE ran on the filter column's B-tree). The statement text is the evidence here: the plan decides.",
+    remediation:
+      "Order by the bare distance, ascending, with the LIMIT in the same query block (ORDER BY embedding <=> $1 LIMIT k), and return the similarity as a select-list column (1 - (embedding <=> $1) AS similarity): that form kept the index in a local EXPLAIN. A threshold in WHERE does not stop the index scan when the ORDER BY is the bare distance; it filters the scanned rows. A CTE or subquery around the search is fine with ORDER BY ... LIMIT inside it (the pgvector README shows that form); re-sort the k rows in the outer query if you need another order.",
+    docUrl: "https://supabase.com/docs/guides/ai/vector-indexes/hnsw-indexes",
+    refs: [
+      { tier: "mechanism", label: "pgvector README", url: "https://github.com/pgvector/pgvector" },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL manual: CTE materialization",
+        url: "https://www.postgresql.org/docs/current/queries-with.html",
+      },
+    ],
+    reviewed: R,
+  },
+  hnsw_partial_never_scanned: {
+    id: "hnsw_partial_never_scanned",
+    plane: "Storage",
+    sql: "-- partial HNSW indexes with their scan counts, least used first:\nSELECT s.schemaname, s.indexrelname, s.idx_scan, pg_size_pretty(pg_relation_size(s.indexrelid)) AS size, pg_get_indexdef(s.indexrelid) AS def\nFROM pg_stat_user_indexes s JOIN pg_index i ON i.indexrelid = s.indexrelid\nWHERE i.indpred IS NOT NULL AND pg_get_indexdef(s.indexrelid) LIKE '%USING hnsw%'\nORDER BY s.idx_scan, pg_relation_size(s.indexrelid) DESC;\n-- after a full workload cycle, for a tenant nobody queries:\nDROP INDEX CONCURRENTLY <schema>.<index>;",
+    howToVerify:
+      "Re-read pg_stat_user_indexes.idx_scan after a full workload cycle (a month for periodic jobs), on every server that serves reads: scans on a read replica are counted on the replica. For a tenant you keep, EXPLAIN its search with the tenant value bound the way the application binds it: a literal or custom plan should scan the matching partial index, a generic plan will not.",
+    whyItMatters:
+      "A per-tenant partial HNSW index is maintained by every write that matches its predicate and takes disk, and it is scanned only when the plan carries the predicate value as a constant. In a local lab with 50 per-tenant partial indexes and a workload that queried 10 tenants, the 40 never scanned held 70,123,520 of the 205,373,440 bytes all 50 occupied, about what the one global index over the same rows takes (204,808,192 bytes). A prepared statement under a generic plan scanned the global index and filtered after it, so idx_scan 0 can also mean the statements that need the index cannot reach it, and statements in a no-index shape (vector_query_no_index_shape) leave every HNSW index at 0.",
+    remediation:
+      "After a full workload cycle, drop the partial indexes of tenants that never query with a literal or custom plan (DROP INDEX CONCURRENTLY). If the tenants' statements run under generic plans (prepared statements, plan_cache_mode = force_generic_plan), the global index serves them with the filter applied after the scan: see filtered_vector_query for iterative scans. Keep a tenant's partial index only when its statement's plan scans it.",
+    docUrl: "https://www.postgresql.org/docs/current/indexes-partial.html",
+    refs: [
+      { tier: "mechanism", label: "pgvector README", url: "https://github.com/pgvector/pgvector" },
+      {
+        tier: "mechanism",
+        label: "PostgreSQL manual: PREPARE (generic and custom plans)",
+        url: "https://www.postgresql.org/docs/current/sql-prepare.html",
+      },
+    ],
     reviewed: R,
   },
   queue_poll_pressure: {

@@ -180,7 +180,7 @@ only decide the default.
 |---|---|---|---|---|
 | `direct_conn_high` | direct connections / `max_connections` | >= 70% | med | HAVE |
 | `role_conn_high` | a role's connections / its `conn_limit` | >= 80% | med | HAVE |
-| `pooler_clients_waiting` | `pgbouncer_pools_client_waiting_connections` per pool, with `client_maxwait_seconds` and `server_login_connections` (src/poolerwait.ts) | > 0 | med when a waiting pool's maxwait >= 1 s or no maxwait was scraped; low when every wait is under 1 s (a server connection being opened) | HAVE |
+| `pooler_clients_waiting` | `pgbouncer_pools_client_waiting_connections` per pool, with `client_maxwait_seconds` and `server_login_connections` (src/poolerwait.ts) | > 0 | med when ANY waiting pool has a maxwait >= 1 s or no maxwait sample (graded per pool); low only when every waiting pool has a maxwait under 1 s (a server connection being opened) | HAVE |
 | `connections_ceiling` | peak `pg_stat_database_num_backends` (trend) vs `max_connections` (pg_settings) | peak >= 80% of max | high | HAVE (trend) |
 | `idle_in_txn_open` | a backend in `idle in transaction` at collection time (`pg_stat_activity` max state age) - pins locks + xmin horizon | >= `idleInTxnAgeS` 300s | med | HAVE |
 | `blocking_locks` | point-in-time `pg_locks` blocking chain (`not bl.granted` on `transactionid`) at collection time | any blocking chain | high | HAVE |
@@ -563,7 +563,9 @@ Sources: Supabase Network Restrictions / SSL Enforcement docs; PG docs pg_hba.co
 |---|---|---|---|---|
 | `pgvector_unindexed` | a `vector` column with no ANN (ivfflat/hnsw) index; columns without declared dimensions (`atttypmod = -1`) are dropped unless a top-level query runs a distance operator (`<->`, `<=>`, `<#>`, `<+>`, `<~>`, `<%>`) against the table; enriched with dimension + storage strategy + out-of-line flag (EXTENDED vectors >~500 dims are TOASTed -> exact scans de-toast from disk; remediation names HNSW / halfvec / SET STORAGE PLAIN) | any with declared dimensions, or dimensionless with a distance query on the table | med | HAVE |
 | `vector_index_economics` | existing full-precision (`fp32`) `hnsw`/`ivfflat` index in `vectorIndexes` dominating storage when `pgvector >= 0.7.0` (`halfvec` available) | `pct_of_db` >= 10% OR (`pct_of_table` >= 100% AND `index_bytes` >= `vectorIndexEconMinBytes` 1 GiB) | low | HAVE |
-| `filtered_vector_query` | top statement (`topStatements` / `queryIoStats`) combining a pgvector distance operator with a `WHERE` filter while `vectorIndexes` is non-empty | any in top statements with ANN indexes present | low | HAVE |
+| `filtered_vector_query` | statement (`vectorStatements`, then `topStatements` / `queryIoStats`) combining a pgvector distance operator with a `WHERE` filter while `vectorIndexes` is non-empty; evidence adds the iterative-scan remedy (`SET hnsw.iterative_scan = relaxed_order`, or `strict_order`) when the named table has a global (non-partial) HNSW index and the installed pgvector is >= 0.8.0, the upgrade note below it, and a not-collected note when the version is unknown; an ivfflat table gets a pointer to `ivfflat.iterative_scan` (documented, not measured). `pg_stat_statements` normalises LIMIT, so short answers show only as rows per call | any with ANN indexes present | low | HAVE |
+| `vector_query_no_index_shape` | statement text (`vectorStatements`, 1000-char text, blocks per call; the 160-char top-N planes are the fallback) that computes the pgvector distance for every row before `ORDER BY ... LIMIT`: a `MATERIALIZED` CTE whose select list returns the distance with no `ORDER BY`/`LIMIT` inside, a subquery that returns it and ends in `OFFSET` (stored as `OFFSET $n`, so 0 and any other value read alike), or an `ORDER BY` on a constant minus the distance (also through an output alias). Not flagged: the bare distance, `NOT MATERIALIZED` and keyword-less CTEs (inlined), a MATERIALIZED CTE with `ORDER BY ... LIMIT` inside, an alias of the bare distance. Gated on a hnsw/ivfflat index on a table the statement names (`vectorIndexes`, 50 largest) of at least `vectorShapeMinTableBytes` 8 MiB | any matching statement | low; med when a statement has >= `vectorShapeMinCalls` 10 calls and reads >= `vectorShapeReadFrac` 0.5 of the table's blocks per call, and the pg_stat_statements window is not short | HAVE |
+| `hnsw_partial_never_scanned` | `vectorIndexes` row with `method = hnsw`, a `WHERE` predicate in its definition and `idx_scan` 0; lists the indexes, bytes, the counter window and what the counter cannot say (index age; DROP + CREATE, CREATE CONCURRENTLY + rename, a single-table reset and crash recovery zero it, REINDEX does not), the generic-plan note, and any no-index-shape statements on the same table | any | low; med when the never-scanned bytes are >= `partialHnswUnusedMedBytes` 1 GiB over a known counter window >= `minStatsWindowDays`; short or unknown window stays low | HAVE |
 | `extensions_outdated` | installed extension behind `pg_available_extensions.default_version` | any | low | HAVE |
 | `cron_job_failing` | `cron.job_run_details` failed runs in the last 7 days | failed_runs > 0 | med | HAVE |
 | `cron_job_overrun` | active `pg_cron` job (`cronJobs`) whose 7-day `max_duration_s` meets or exceeds its schedule cadence (`parseCronIntervalSeconds`); annotates `AccessShareLock` / `REFRESH MATERIALIZED VIEW` DDL-queue collision when a job (> 60s) references a top table | `max_duration_s` >= schedule interval | med | HAVE |
@@ -574,7 +576,12 @@ Sources: Supabase Network Restrictions / SSL Enforcement docs; PG docs pg_hba.co
 Notes: the pg_cron plane is the ETL/automation health the advisor can't see; a
 failed scheduled job is a real (often silent) outage. pgvector without an ANN
 index forces an exact full scan on every similarity search. Both run as pure SQL,
-so they work in no-PAT mode too. A missing `cron.*` schema is an expected absence
+so they work in no-PAT mode too. The vector statement shapes are a TEXT match on
+the stored statement, graded down to attribution unless the blocks per call
+corroborate a full read; only EXPLAIN shows the plan. Measured in a local Docker
+lab (pgvector 0.8.7, PostgreSQL 17.12, 100,000 x 384 rows): the no-index shapes
+used no index in 8 of 8 loads and ran 16.5-21.9x the plain query's median; the
+keyword MATERIALIZED is not the cause. A missing `cron.*` schema is an expected absence
 (logged debug "plane absent", not a warn) on a DB without pg_cron.
 
 Sources: Supabase pgvector / AI & Vectors docs; pg_cron docs; supabase/cli
