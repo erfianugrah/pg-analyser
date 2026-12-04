@@ -240,7 +240,7 @@ export function multixactSlruFinding(a: Analysis): Finding | null {
     category: "Performance",
     title: `MultiXact SLRU cache misses: ${worst.missPct.toFixed(1)}% of ${worst.name} accesses read the page from the SLRU file (${fmtM(worst.readsPerDay)} reads/day)`,
     evidence,
-    anchor: "#multixact",
+    anchor: "#slru",
     ...meta("multixact_slru_misses"),
   };
 }

@@ -14,6 +14,7 @@ import {
   renderSummary,
   sqlUnreachable,
 } from "../src/report/render.ts";
+import { SWEEP_SECTION_IDS } from "../src/report/sweepsections.ts";
 import type { Analysis } from "../src/schemas.ts";
 
 function fixture(overrides: Partial<Analysis> = {}): Analysis {
@@ -481,6 +482,9 @@ describe("render", () => {
           ),
         ].map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
       );
+      // The support-sweep drills are built in report/sweepsections.ts and named
+      // by its id list (typecheck ties that list to NAV_GROUPS through `drill`).
+      for (const id of SWEEP_SECTION_IDS) emitted.add(id);
       expect(emitted.size).toBeGreaterThan(40);
       const mapped = NAV_GROUPS.flatMap((g) => [...g.ids] as string[]);
       expect(mapped.length).toBe(new Set(mapped).size); // no id in two groups
@@ -1425,6 +1429,213 @@ describe("sweepOutcome", () => {
   });
 });
 
+const GIB = 1024 ** 3;
+
+/**
+ * Fill the five support-sweep planes (work-pg-analyser#61) with shapes captured
+ * on throwaway PG 17 containers (see the detector tests), enough for each
+ * detector's finding to fire and its drill-down to render. Made-up names.
+ */
+function addSweepPlanes(a: Analysis): void {
+  const s = a.sql;
+  const logCoverage = { method: "grep" as const, files: 2, bytesScanned: 32_000_000 };
+  s.collationDb = [
+    {
+      database: "app",
+      is_current: true,
+      provider: "c",
+      locale: "en_US.utf8",
+      recorded: "2.31",
+      actual: "2.36",
+      in_recovery: false,
+    },
+    {
+      database: "template1",
+      is_current: false,
+      provider: "c",
+      locale: "en_US.utf8",
+      recorded: "2.36",
+      actual: "2.36",
+      in_recovery: false,
+    },
+    {
+      database: "template0",
+      is_current: false,
+      provider: "c",
+      locale: "en_US.utf8",
+      recorded: null,
+      actual: "2.36",
+      in_recovery: false,
+    },
+  ];
+  s.collationObjects = [
+    {
+      collation: "pg_catalog.en_US",
+      provider: "c",
+      recorded: "2.31",
+      actual: "2.36",
+      indexes: 1,
+      btree_indexes: 1,
+      unique_indexes: 0,
+      other_objects: 1,
+      sample: "public.docs_title_idx",
+      total_mismatched: 1,
+      total_with_dependents: 1,
+    },
+  ];
+  s.collationDefaultIndexes = [
+    {
+      index: "public.docs_pkey",
+      table: "public.docs",
+      am: "btree",
+      is_unique: true,
+      bytes: 1_000_000,
+      total: 2,
+      total_btree: 2,
+      total_unique: 1,
+    },
+    {
+      index: "public.docs_title_idx",
+      table: "public.docs",
+      am: "btree",
+      is_unique: false,
+      bytes: 500_000,
+      total: 2,
+      total_btree: 2,
+      total_unique: 1,
+    },
+  ];
+  s.collationLog = {
+    databaseWarnings: 2,
+    collationWarnings: 1,
+    noActualVersion: 0,
+    databases: [{ name: "app", count: 2 }],
+    collations: [{ name: "en_US", count: 1 }],
+    versions: [{ scope: "database", recorded: "2.31", actual: "2.36" }],
+    firstDay: "2026-07-01",
+    lastDay: "2026-07-01",
+    coverage: logCoverage,
+  };
+  s.corruptionLog = {
+    total: 6,
+    families: [
+      {
+        id: "uncommitted_xmin",
+        count: 4,
+        first: "2026-07-01 05:48:01",
+        last: "2026-07-01 09:00:00",
+      },
+      { id: "clog_access", count: 2, first: "2026-07-01 05:49:53", last: "2026-07-01 05:49:53" },
+    ],
+    days: [{ day: "2026-07-01", count: 6 }],
+    codes: [{ code: "XX001", count: 4 }],
+    relations: [{ name: "public.t6", count: 4 }],
+    coverage: logCoverage,
+  };
+  s.configState = [
+    {
+      name: "max_connections",
+      setting: "240",
+      unit: null,
+      source: "configuration file",
+      boot_val: "100",
+      pending_restart: true,
+      context: "postmaster",
+    },
+    {
+      name: "shared_buffers",
+      setting: "524288",
+      unit: "8kB",
+      source: "configuration file",
+      boot_val: "16384",
+      pending_restart: true,
+      context: "postmaster",
+    },
+    {
+      name: "work_mem",
+      setting: "4096",
+      unit: "kB",
+      source: "default",
+      boot_val: "4096",
+      pending_restart: false,
+      context: "user",
+    },
+  ];
+  s.fileSettings = [
+    {
+      seqno: 2,
+      file: "postgresql.conf",
+      line: 65,
+      name: "max_connections",
+      setting: "100",
+      applied: false,
+      error: "setting could not be applied",
+    },
+  ];
+  s.sizeGap = [
+    {
+      db_bytes: 40 * GIB,
+      relation_bytes: 35 * GIB,
+      relations: 245,
+      other_tablespace_relations: 0,
+    },
+  ];
+  s.orphanFiles = [
+    {
+      dir_files: 343,
+      temp_files: 0,
+      orphan_files: 2,
+      orphan_filenodes: 2,
+      orphan_bytes: 129_351_680,
+      orphan_oldest: "2026-07-01 05:51:24+00",
+      orphan_newest: "2026-07-01 05:51:24+00",
+      orphan_top: "999999 64675840 bytes, 999998.1 64675840 bytes",
+      other_files: 1,
+      other_bytes: 4096,
+      other_top: "pgrn0001 4096 bytes",
+      rewrites_running: 0,
+    },
+  ];
+  // 10 days of counters before the fixture's collectedAt: 54% member misses at 3M reads a day.
+  const reset = "2026-06-22 00:00:00.000000+00";
+  s.slru = [
+    {
+      name: "multixact_member",
+      blks_hit: 25_000_000,
+      blks_read: 30_000_000,
+      blks_zeroed: 21_000,
+      blks_written: 20_000,
+      stats_reset: reset,
+    },
+    {
+      name: "multixact_offset",
+      blks_hit: 40_000_000,
+      blks_read: 20_000_000,
+      blks_zeroed: 12_000,
+      blks_written: 11_000,
+      stats_reset: reset,
+    },
+    {
+      name: "transaction",
+      blks_hit: 9_000_000_000,
+      blks_read: 5,
+      blks_zeroed: 100,
+      blks_written: 90,
+      stats_reset: reset,
+    },
+  ];
+  s.fkParentUpdates = [
+    {
+      schema: "public",
+      table: "public.accounts",
+      child_tables: 3,
+      updates: 2_500_000,
+      hot_updates: 2_400_000,
+      live_rows: 21_700,
+    },
+  ];
+}
+
 /**
  * Synthetic "kitchen sink": every data-gated evidence section populated, so one
  * render exercises (nearly) every section id the report can emit. All names are
@@ -1589,6 +1800,7 @@ function kitchenSink(): Analysis {
     { jobname: "nightly", schedule: "0 3 * * *", active: true, failed_runs: 0, runs_7d: 7 },
   ];
   s.hbaRules = [{ type: "host", address: "10.0.0.0/8", user_name: "all", auth_method: "trust" }];
+  addSweepPlanes(a);
   return a;
 }
 
@@ -1673,8 +1885,11 @@ const KITCHEN_SINK_IDS = [
   "calls",
   "capabilities",
   "checkpointer",
+  "collation",
   "config",
+  "configstate",
   "connections",
+  "corruptionlog",
   "cron",
   "deadtuples",
   "dupidx",
@@ -1710,7 +1925,9 @@ const KITCHEN_SINK_IDS = [
   "seqscan",
   "sequences",
   "sesstimeouts",
+  "sizegap",
   "slots",
+  "slru",
   "storage",
   "summary",
   "tablechurn",
@@ -1726,7 +1943,168 @@ const KITCHEN_SINK_IDS = [
   "walbystatement",
   "xmin",
 ];
-const KITCHEN_SINK_COUNTS = { tr: 147, findings: 37, svg: 8, moreRows: 1 };
+const KITCHEN_SINK_COUNTS = { tr: 196, findings: 42, svg: 8, moreRows: 1 };
+
+describe("support-sweep drill sections (work-pg-analyser#61)", () => {
+  const present = (html: string, id: string): boolean => html.includes(`<details open id="${id}">`);
+  /** The HTML of one drill section ("" when absent). */
+  const sectionOf = (html: string, id: string): string => {
+    const at = html.indexOf(`<details open id="${id}">`);
+    return at === -1 ? "" : html.slice(at, html.indexOf("</details>", at));
+  };
+  // The row text each section must carry (so a rename or a dropped plane fails here).
+  const ROWS: Record<(typeof SWEEP_SECTION_IDS)[number], string[]> = {
+    collation: [
+      "MISMATCH",
+      "not tracked",
+      "pg_catalog.en_US",
+      "public.docs_pkey",
+      "2 database-level warning lines",
+    ],
+    corruptionlog: [
+      "uncommitted xmin N needs to be frozen",
+      "could not access status of transaction N",
+      "XX001",
+      "public.t6",
+    ],
+    configstate: [
+      "max_connections",
+      "shared_buffers",
+      "postgresql.conf",
+      "setting could not be applied",
+    ],
+    sizegap: [
+      "pg_database_size",
+      "Not accounted for by any relation",
+      "13% of the database",
+      "999999",
+      "pgrn0001",
+    ],
+    slru: ["multixact_member", "54.5", "public.accounts"],
+  };
+
+  test("absent from a report whose planes are empty", () => {
+    const html = render(fixture());
+    for (const id of SWEEP_SECTION_IDS) expect(present(html, id)).toBe(false);
+  });
+
+  test("absent when the planes hold only healthy rows: no finding cites them", () => {
+    const a = fixture();
+    const s = a.sql;
+    s.collationDb = [
+      {
+        database: "app",
+        is_current: true,
+        provider: "c",
+        locale: "en_US.utf8",
+        recorded: "2.36",
+        actual: "2.36",
+        in_recovery: false,
+      },
+    ];
+    s.configState = [
+      {
+        name: "work_mem",
+        setting: "4096",
+        unit: "kB",
+        source: "default",
+        boot_val: "4096",
+        pending_restart: false,
+        context: "user",
+      },
+    ];
+    s.sizeGap = [
+      {
+        db_bytes: 84_743_859,
+        relation_bytes: 84_582_400,
+        relations: 245,
+        other_tablespace_relations: 0,
+      },
+    ];
+    s.slru = [
+      {
+        name: "multixact_member",
+        blks_hit: 1_000_000,
+        blks_read: 0,
+        blks_zeroed: 0,
+        blks_written: 0,
+        stats_reset: "2026-06-22 00:00:00.000000+00",
+      },
+    ];
+    const html = render(a);
+    for (const id of SWEEP_SECTION_IDS) expect(present(html, id)).toBe(false);
+  });
+
+  test("each section renders its rows, once, with balanced tags; the finding card links to it", () => {
+    const html = render(kitchenSink()).replace(/<wbr>/g, "");
+    expect(tagBalance(html)).toBe(true);
+    for (const id of SWEEP_SECTION_IDS) {
+      expect({ id, n: html.split(`id="${id}"`).length - 1 }).toEqual({ id, n: 1 });
+      expect({ id, linked: html.includes(`<a href="#${id}">Evidence`) }).toEqual({
+        id,
+        linked: true,
+      });
+      const section = sectionOf(html, id);
+      for (const text of ROWS[id])
+        expect({ id, text, found: section.includes(text) }).toEqual({ id, text, found: true });
+    }
+  });
+
+  test("a finding's evidence link never points past the sections that render", () => {
+    // Every Evidence anchor of the sink resolves to an element id in the page.
+    const html = render(kitchenSink());
+    for (const m of html.matchAll(/<a href="#([\w-]+)">Evidence/g)) {
+      const id = m[1] ?? "";
+      expect({ id, n: html.split(`id="${id}"`).length - 1 }).toEqual({ id, n: 1 });
+    }
+  });
+
+  test("planes render only the tables they hold", () => {
+    // Only the server-log summaries: no database table, no scan table.
+    const a = fixture();
+    a.sql.collationLog = kitchenSink().sql.collationLog;
+    const log = sectionOf(render(a), "collation");
+    expect(log).toContain("Server log, read from");
+    expect(log).not.toContain("Databases: the collation version");
+    expect(log).not.toContain("none found");
+    // Only the size gap: the file scan is named as not collected, never an empty table.
+    const b = fixture();
+    b.sql.sizeGap = kitchenSink().sql.sizeGap;
+    const gap = sectionOf(render(b), "sizegap");
+    expect(gap).toContain("pg_database_size");
+    expect(gap).toContain("needs pg_ls_dir");
+    expect(gap).not.toContain("File scan of the database directory");
+    expect(gap).not.toContain("none found");
+  });
+
+  test("values from the database are escaped", () => {
+    const a = kitchenSink();
+    a.sql.corruptionLog!.relations[0]!.name = "<img src=x onerror=alert(1)>";
+    a.sql.fileSettings[0]!.file = "<script>alert(2)</script>";
+    a.sql.collationObjects[0]!.sample = "<b>idx</b>";
+    const html = render(a);
+    for (const raw of ["<img src=x", "<script>alert(2)", "<b>idx</b>"])
+      expect(html).not.toContain(raw);
+    expect(html).toContain("&lt;img src=x");
+  });
+
+  test("grouped in the contents: platform sections beside config, maintenance ones beside wraparound", () => {
+    const groupOf = (id: string) =>
+      NAV_GROUPS.find((g) => (g.ids as readonly string[]).includes(id))?.label;
+    expect(groupOf("collation")).toBe("Platform & config");
+    expect(groupOf("configstate")).toBe("Platform & config");
+    expect(groupOf("sizegap")).toBe("Platform & config");
+    expect(groupOf("slru")).toBe("Maintenance");
+    expect(groupOf("corruptionlog")).toBe("Maintenance");
+    const html = render(kitchenSink());
+    const side = html.match(/<nav class=rnav[\s\S]*?<\/nav>/)?.[0] ?? "";
+    const print = html.match(/<nav class=ptoc[\s\S]*?<\/nav>/)?.[0] ?? "";
+    for (const id of SWEEP_SECTION_IDS) {
+      expect(side).toContain(`href="#${id}"`);
+      expect(print).toContain(`href="#${id}"`);
+    }
+  });
+});
 
 describe("read replicas section", () => {
   test("absent without standbys or probed replicas; hidden walsenders alone do not conjure it", () => {

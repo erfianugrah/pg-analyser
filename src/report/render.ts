@@ -14,6 +14,7 @@ import { EMPTY_OVERLAY, type Overlay } from "../overlay.ts";
 import { replicaTables } from "../replicas.ts";
 import type { Advisor, Analysis, SqlRow } from "../schemas.ts";
 import { mdInline, mdToHtml } from "./markdown.ts";
+import { sweepSections } from "./sweepsections.ts";
 
 /** Header block: brand logo + title, shared by every rendered page. */
 function brandHead(brand: Brand, title: string): string {
@@ -542,7 +543,17 @@ export const NAV_GROUPS = [
   { label: "Overview", ids: ["summary", "trends", "healthy", "findings", "evidence"] },
   {
     label: "Platform & config",
-    ids: ["capabilities", "infra", "config", "seccfg", "hba", "extensions"],
+    ids: [
+      "capabilities",
+      "infra",
+      "sizegap",
+      "config",
+      "configstate",
+      "seccfg",
+      "hba",
+      "extensions",
+      "collation",
+    ],
   },
   { label: "Advisors", ids: ["adv-perf", "adv-sec"] },
   {
@@ -576,6 +587,7 @@ export const NAV_GROUPS = [
       "tablechurn",
       "txid",
       "multixact",
+      "slru",
       "sequences",
       "xmin",
       "checkpointer",
@@ -583,6 +595,7 @@ export const NAV_GROUPS = [
       "walarchiving",
       "slots",
       "replicas",
+      "corruptionlog",
     ],
   },
   {
@@ -1865,6 +1878,8 @@ ${capabilitiesSection(a)}`,
       "scrape status + how to build history",
       metricsStatus(a),
     ),
+    // Support-sweep detector planes (work-pg-analyser#61): src/report/sweepsections.ts.
+    ...sweepSections(a, findings, { drill, table: sqlTable, esc, bytes }),
     notes: a.errors.length
       ? `<h2 id="notes">Collection notes <span class=count>${a.errors.length}</span></h2>${collectionNotes(a)}`
       : "",

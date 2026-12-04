@@ -150,7 +150,7 @@ export function sizeGapFinding(a: Analysis): Finding | null {
     severity,
     category: "Capacity",
     title: `${bytesText(gap)} of the database directory is not accounted for by any relation (${Math.round(share * 100)}% of ${bytesText(db)})`,
-    anchor: "#infra",
+    anchor: "#sizegap",
     evidence,
     ...meta("db_size_unaccounted"),
   };

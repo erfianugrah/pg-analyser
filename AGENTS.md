@@ -564,6 +564,16 @@ src/
                  missing panel isn't misread as healthy.
                  render(a,{narrative}) embeds the narrative; renderNarrativePage
                  is the standalone narrative.html.
+  report/sweepsections  drill-downs for the 2026-12-03 detector planes
+                 (work-pg-analyser#61): collation, corruptionlog,
+                 configstate, sizegap, slru. Each renders only when a finding
+                 anchored at its id exists (several planes - pg_stat_slru, the
+                 size gap, the config state - have rows on every healthy
+                 server) and its planes hold rows; the detectors' anchors point
+                 at these ids (collation.ts, corruptionlog.ts, configstate.ts,
+                 sizegap.ts, slru.ts). render.ts lends it `drill`, sqlTable,
+                 esc and bytes (no import cycle) and lists the ids in
+                 NAV_GROUPS; not in HIDEABLE_SECTIONS, like lockcapacity.
   ../extensions/ pg-analyser.pi.ts - pi tool wrapper (analyze/full/report/pdf/summary
                  + narrate_prompt/narrate_import copy-paste round-trip, pi as LLM).
   report/markdown minimal, HTML-escaping Markdown->HTML for the narrate subset

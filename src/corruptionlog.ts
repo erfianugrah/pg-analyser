@@ -473,7 +473,7 @@ export function corruptionLogFindings(a: Analysis): Finding[] {
       severity: "high",
       category: "Capacity",
       title: `Server log records ${fmt(log.total)} data-integrity error${log.total === 1 ? "" : "s"} ${span}: ${top}`,
-      anchor: "#infra",
+      anchor: "#corruptionlog",
       evidence,
       ...meta("server_log_corruption_signature"),
     },

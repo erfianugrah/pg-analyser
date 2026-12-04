@@ -264,7 +264,7 @@ export function pendingRestartFinding(a: Analysis): Finding | null {
     severity,
     category: "Capacity",
     title: `Restart pending for ${titleNames}${drop}`,
-    anchor: "#config",
+    anchor: "#configstate",
     evidence,
     ...meta("config_pending_restart"),
   };
@@ -326,7 +326,7 @@ export function configFileErrorFinding(a: Analysis): Finding | null {
     severity,
     category: "Capacity",
     title: `Configuration files have ${errors.length} error${errors.length === 1 ? "" : "s"}: ${first.join(", ")}${errors.length > 2 ? ` +${errors.length - 2} more` : ""}`,
-    anchor: "#config",
+    anchor: "#configstate",
     evidence: `${lines.join("; ")}${errors.length > MAX_ERRORS ? `; ${errors.length - MAX_ERRORS} more` : ""}. ${consequences} pg_file_settings reports the current contents of the files, not what was last applied.`,
     ...meta("config_file_errors"),
   };
@@ -372,7 +372,7 @@ export function sizedDefaultsFinding(a: Analysis): Finding | null {
     severity: "med",
     category: "Performance",
     title: `${atStock.length} instance-sized parameters are at stock defaults`,
-    anchor: "#config",
+    anchor: "#configstate",
     evidence,
     ...meta("config_sized_params_default"),
   };

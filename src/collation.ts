@@ -191,6 +191,30 @@ export function currentDbFlagged(rows: SqlRow[]): boolean {
   return rows.map(readDb).some((d) => d.current && flagged(d));
 }
 
+const STATE_LABEL: Record<DbState, string> = {
+  ok: "match",
+  mismatch: "MISMATCH",
+  no_actual: "MISMATCH (the OS provides no version)",
+  untracked: "not tracked",
+};
+
+/** Provider letter (pg_database.datlocprovider / pg_collation.collprovider) as a name. */
+export const collationProviderName = (code: unknown): string =>
+  PROVIDER[String(code ?? "")] ?? String(code ?? "unknown");
+
+/** The report's per-database rows: recorded vs OS version and the state they imply. */
+export function collationDatabaseRows(rows: SqlRow[]): SqlRow[] {
+  return rows.map(readDb).map((d) => ({
+    database: d.name,
+    connected: d.current ? "yes" : "no",
+    provider: d.provider,
+    locale: d.locale ?? "-",
+    recorded: d.recorded ?? "-",
+    actual: d.actual ?? "-",
+    state: STATE_LABEL[dbState(d)],
+  }));
+}
+
 type Obj = {
   collation: string;
   provider: string;
@@ -444,7 +468,7 @@ export function collationFinding(a: Analysis): Finding | null {
     severity: med ? "med" : "low",
     category: "Capacity",
     title,
-    anchor: "#infra",
+    anchor: "#collation",
     evidence: ev.filter(Boolean).join(" "),
     ...meta("collation_version_mismatch"),
   };
