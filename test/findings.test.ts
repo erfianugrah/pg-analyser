@@ -3626,6 +3626,44 @@ describe("pgvector / query-shape findings (2026-08 vectors)", () => {
     expect(deriveFindings(a).some((x) => x.heuristicId === "vector_index_economics")).toBe(false);
   });
 
+  // work-pg-analyser#73: the version gate read /^0\.(\d+)/, so 1.x looked like "no halfvec".
+  describe("vector_index_economics: halfvec gate by installed pgvector version", () => {
+    const economics = (installed: string | null) => {
+      const a = base();
+      a.sql.extensions =
+        installed === null ? [] : [{ name: "vector", installed, latest: "0.8.7", outdated: false }];
+      a.sql.vectorIndexes = [
+        {
+          schema: "public",
+          table: "docs",
+          column: "embedding",
+          dimensions: 384,
+          method: "hnsw",
+          index: "docs_embedding_hnsw",
+          index_bytes: 2_000_000_000,
+          index_size: "1907 MB",
+          table_bytes: 3_000_000_000,
+          pct_of_table: 66.7,
+          pct_of_db: 40.0,
+          idx_scan: 10,
+          definition:
+            "CREATE INDEX docs_embedding_hnsw ON public.docs USING hnsw (embedding vector_cosine_ops)",
+        },
+      ];
+      return deriveFindings(a).some((x) => x.heuristicId === "vector_index_economics");
+    };
+    test.each([
+      ["0.6.2", false],
+      ["0.7.0", true],
+      ["0.8.7", true],
+      ["1.0.0", true],
+      ["1.2", true],
+      [null, false],
+    ] as [string | null, boolean][])("pgvector %s -> finding %p", (installed, expected) => {
+      expect(economics(installed)).toBe(expected);
+    });
+  });
+
   test("filtered_vector_query: distance op + WHERE with ANN indexes present -> low advisory", () => {
     const a = base();
     a.sql.vectorIndexes = [

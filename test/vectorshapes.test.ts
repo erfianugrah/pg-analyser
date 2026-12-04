@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Analysis, SqlRow } from "../src/schemas.ts";
-import { noIndexShapes, vectorShapeFindings } from "../src/vectorshapes.ts";
+import {
+  noIndexShapes,
+  pgvectorAtLeast,
+  pgvectorVersion,
+  vectorShapeFindings,
+} from "../src/vectorshapes.ts";
 
 const shapes = (q: string) => noIndexShapes(q).map((h) => h.shape);
 
@@ -61,6 +66,72 @@ describe("noIndexShapes: shapes that compute the distance for every row", () => 
         "with x as materialized (select id, embedding <-> $1 as d from items) select id from x order by d limit $2",
       ),
     ).toEqual(["materialized_cte"]);
+  });
+
+  // #70 (a): a CTE without the keyword that is referenced twice is materialized
+  // by Postgres. Local EXPLAIN, pgvector 0.8.7 on PostgreSQL 17.12, 40,000 x 16:
+  // CTE Scan over a Seq Scan for the self join, scalar subquery, UNION ALL,
+  // comma-join and chained forms alike.
+  test("a keyword-less CTE referenced twice is materialized by Postgres", () => {
+    const join =
+      "with c as (select id, embedding <=> $1 as d from items) select a.id, a.d from c a join c b on b.id = a.id order by a.d limit $2";
+    expect(noIndexShapes(join)).toEqual([{ shape: "shared_cte", detail: "c" }]);
+    const scalar =
+      "with c as (select id, embedding <=> $1 as d from items) select id, d from c where d < (select avg(d) from c) order by d limit $2";
+    expect(shapes(scalar)).toEqual(["shared_cte"]);
+    const union =
+      "with c as (select id, embedding <=> $1 as d from items) (select id, d from c where id < $2) union all (select id, d from c where id > $3) order by d limit $4";
+    expect(shapes(union)).toEqual(["shared_cte"]);
+    const comma =
+      "with c as (select id, embedding <=> $1 as d from items) select a.id, a.d from c a, c b where b.id = a.id order by a.d limit $2";
+    expect(shapes(comma)).toEqual(["shared_cte"]);
+  });
+
+  test("the second reference may sit in a later CTE, and the name may be quoted or have a column list", () => {
+    const chained =
+      "with c1 as (select id, embedding <=> $1 as d from items), c2 as (select id from c1 where id < $2) select c1.id, c1.d from c1 join c2 on c2.id = c1.id order by c1.d limit $3";
+    expect(noIndexShapes(chained)).toEqual([{ shape: "shared_cte", detail: "c1" }]);
+    const quoted =
+      'WITH "Near"(id, d) AS (SELECT id, embedding <-> $1 FROM items) SELECT a.id FROM "Near" a JOIN "Near" b ON b.id = a.id ORDER BY a.d LIMIT $2';
+    expect(noIndexShapes(quoted)).toEqual([{ shape: "shared_cte", detail: '"near"' }]);
+  });
+
+  test("a CTE referenced twice that returns a similarity column is matched too (EXPLAIN: CTE Scan over Seq Scan)", () => {
+    const q =
+      "with c as (select id, $1 - (embedding <=> $2) as s from items) select a.id, a.s from c a join c b on b.id = a.id order by a.s desc limit $3";
+    expect(shapes(q)).toContain("shared_cte");
+  });
+
+  // #70 (b): an outer ORDER BY on an alias defined in a subquery or CTE as a
+  // constant minus the distance. EXPLAIN: Seq Scan + Sort for the subquery
+  // (alone, qualified key, with an outer WHERE) and for the CTE read once.
+  test("ORDER BY an alias that a subquery defines as a constant minus the distance", () => {
+    const sub =
+      "select * from (select id, $1 - (embedding <=> $2) as s from items) x order by s desc limit $3";
+    expect(noIndexShapes(sub)).toEqual([{ shape: "order_by_expression", detail: "s" }]);
+    expect(
+      shapes(
+        "select x.id from (select id, $1 - (embedding <=> $2) as s from items) x order by x.s desc limit $3",
+      ),
+    ).toEqual(["order_by_expression"]);
+    expect(
+      shapes(
+        "select * from (select id, $1 - (embedding <=> $2) as s from items) x where s > $3 order by s desc limit $4",
+      ),
+    ).toEqual(["order_by_expression"]);
+  });
+
+  test("the same alias defined in a CTE read once, and in a JOINed subquery", () => {
+    expect(
+      noIndexShapes(
+        "with c as (select id, $1 - (embedding <=> $2) as s from items) select * from c order by s desc limit $3",
+      ),
+    ).toEqual([{ shape: "order_by_expression", detail: "s" }]);
+    expect(
+      shapes(
+        "select u.name from users u join (select id, $1 - (embedding <=> $2) as sim from items) x on x.id = u.item_id order by sim desc limit $3",
+      ),
+    ).toEqual(["order_by_expression"]);
   });
 
   test("a vector literal left in the text does not hide or fake a shape", () => {
@@ -139,6 +210,107 @@ describe("noIndexShapes: shapes that keep the index", () => {
         "select id, embedding <=> $1::vector as d from items where $2 - (embedding <=> $3::vector) > $4 order by embedding <=> '[0.5,0.1,0.9]'::vector limit $5",
       ),
     ).toEqual([]);
+  });
+
+  // #70 negatives, each from a local EXPLAIN that kept the index (pgvector 0.8.7,
+  // PostgreSQL 17.12, 40,000 x 16, hnsw vector_cosine_ops).
+  test("a CTE referenced twice stays unmatched when Postgres inlines it or the index is used inside", () => {
+    // NOT MATERIALIZED: inlined at every reference; EXPLAIN used Index Scan under a Nested Loop
+    expect(
+      shapes(
+        "with c as not materialized (select id, embedding <=> $1 as d from items) select a.id, a.d from c a join c b on b.id = a.id order by a.d limit $2",
+      ),
+    ).toEqual([]);
+    // ORDER BY the distance and LIMIT inside: the CTE itself is an index scan (EXPLAIN: Index Scan under the CTE)
+    expect(
+      shapes(
+        "with c as (select id, embedding <=> $1 as d from items order by embedding <=> $1 limit $2) select a.id, a.d from c a join c b on b.id = a.id order by a.d limit $3",
+      ),
+    ).toEqual([]);
+  });
+
+  test("a CTE referenced once stays unmatched, however it is reached", () => {
+    // EXPLAIN: Index Scan in both
+    expect(
+      shapes(
+        "with c as (select id, embedding <=> $1 as d from items) select id from (select id, d from c) x order by d limit $2",
+      ),
+    ).toEqual([]);
+    expect(
+      shapes(
+        "with c as (select id, embedding <=> $1 as d from items) select c.id from c order by c.d limit $2",
+      ),
+    ).toEqual([]);
+  });
+
+  test("a CTE that reads a real table of its own name, or a qualified table, is not a second reference", () => {
+    expect(
+      shapes(
+        "with items as (select id, embedding <=> $1 as d from items) select id from items order by d limit $2",
+      ),
+    ).toEqual([]);
+    expect(
+      shapes(
+        "with c as (select id, embedding <=> $1 as d from items) select c.id from c, public.c x where x.id = c.id order by c.d limit $2",
+      ),
+    ).toEqual([]);
+  });
+
+  test("a CTE referenced twice that does not return the distance is not this shape", () => {
+    // the distance is computed outside the CTE; a different problem, not matched
+    expect(
+      shapes(
+        "with c as (select id, embedding from items) select a.id from c a join c b on b.id = a.id order by a.embedding <=> $1 limit $2",
+      ),
+    ).toEqual([]);
+  });
+
+  test("RECURSIVE CTEs are not judged by their reference count", () => {
+    expect(
+      shapes(
+        "with recursive c as (select id, embedding <=> $1 as d from items union all select id, d from c where id < $2) select a.id from c a join c b on b.id = a.id order by a.d limit $3",
+      ),
+    ).toEqual([]);
+  });
+
+  test("a subquery alias of the bare distance, ordered ascending, keeps the index", () => {
+    // EXPLAIN: Index Scan, also with an outer WHERE on the alias and a join to another table
+    expect(
+      shapes("select * from (select id, embedding <=> $1 as d from items) x order by d limit $2"),
+    ).toEqual([]);
+    expect(
+      shapes(
+        "select * from (select id, embedding <=> $1 as d from items) x where d < $2 order by x.d limit $3",
+      ),
+    ).toEqual([]);
+    expect(
+      shapes(
+        "select x.id from (select id, embedding <=> $1 as d from items) x join items u on u.id = x.id order by x.d limit $2",
+      ),
+    ).toEqual([]);
+  });
+
+  test("a similarity alias in a subquery that does the ORDER BY ... LIMIT itself keeps the index", () => {
+    // EXPLAIN: the Index Scan sits inside the subquery; the outer sort sees 100 rows
+    expect(
+      shapes(
+        "select * from (select id, $1 - (embedding <=> $2) as s from items order by embedding <=> $2 limit $3) x order by s desc limit $4",
+      ),
+    ).toEqual([]);
+  });
+
+  test("an outer ORDER BY on a column that no subquery defines as a similarity", () => {
+    expect(
+      shapes(
+        "select * from (select id, $1 - (embedding <=> $2) as s from items) x order by id limit $3",
+      ),
+    ).toEqual([]);
+    // a scalar subquery in WHERE is not a FROM source of the ordered scope's rows
+    expect(
+      shapes(
+        "select id from items where id in (select id from (select id, $1 - (embedding <=> $2) as s from items limit $3) y) order by id limit $4",
+      ).includes("order_by_expression"),
+    ).toBe(false);
   });
 
   test("no distance operator, or a cut-off text that cannot be judged", () => {
@@ -522,5 +694,116 @@ describe("filtered_vector_query: iterative scans", () => {
     expect(
       byId(analysis({ vectorStatements: [filtered] }), "filtered_vector_query"),
     ).toBeUndefined();
+  });
+
+  test("pgvector 1.x has iterative scans (the gate is a version comparison, not a 0.x parse)", () => {
+    const a = analysis({
+      vectorIndexes: [hnsw()],
+      vectorStatements: [filtered],
+      extensions: [ext("1.0.0")],
+    });
+    const f = byId(a, "filtered_vector_query");
+    expect(f?.evidence).toContain("SET hnsw.iterative_scan = relaxed_order");
+    expect(f?.evidence).not.toContain("upgrade the extension");
+  });
+});
+
+// work-pg-analyser#72: `<->` and `<#>` are also pg_trgm / PostGIS operators, so a
+// statement with a distance operator and a WHERE is a vector search only when it
+// names a table that carries an hnsw/ivfflat index.
+describe("filtered_vector_query: the statement must name an indexed table", () => {
+  const trgm = stmt({
+    queryid: "9",
+    query:
+      "select * from places where country = $1 and name <-> $2 < $3 order by name <-> $4 limit $5",
+    mean_ms: 3,
+    rows_per_call: 5,
+    blks_per_call: 40,
+  });
+  const vector = stmt({
+    queryid: "2",
+    query: "select id from items where tenant = $1 order by embedding <=> $2 limit $3",
+    mean_ms: 8,
+    rows_per_call: 1.6,
+    blks_per_call: 800,
+  });
+
+  test("a pg_trgm statement with the only hnsw index on an unrelated table: no finding", () => {
+    const a = analysis({ vectorIndexes: [hnsw()], vectorStatements: [trgm] });
+    expect(byId(a, "filtered_vector_query")).toBeUndefined();
+  });
+
+  test("the same text from the top-statement and I/O planes is gated alike", () => {
+    expect(
+      byId(analysis({ vectorIndexes: [hnsw()], topStatements: [trgm] }), "filtered_vector_query"),
+    ).toBeUndefined();
+    expect(
+      byId(analysis({ vectorIndexes: [hnsw()], queryIoStats: [trgm] }), "filtered_vector_query"),
+    ).toBeUndefined();
+  });
+
+  test("beside a real filtered vector statement the pg_trgm one is not counted or quoted", () => {
+    const a = analysis({ vectorIndexes: [hnsw()], vectorStatements: [trgm, vector] });
+    const f = byId(a, "filtered_vector_query");
+    expect(f?.title).toContain("1 filtered vector-search statement ");
+    expect(f?.evidence).toContain("where tenant = $1");
+    expect(f?.evidence).not.toContain("places");
+  });
+
+  test("a schema-qualified or quoted table name still counts as naming the indexed table", () => {
+    const q = (query: string) =>
+      byId(
+        analysis({ vectorIndexes: [hnsw()], vectorStatements: [stmt({ query })] }),
+        "filtered_vector_query",
+      );
+    expect(
+      q('select id from public."items" where tenant = $1 order by embedding <=> $2 limit $3'),
+    ).toBeDefined();
+    expect(
+      q("select id from other.itemsx where a = $1 order by e <-> $2 limit $3"),
+    ).toBeUndefined();
+  });
+});
+
+// The one version parser behind both gates (work-pg-analyser#73): halfvec needs
+// 0.7.0, iterative scans 0.8.0, and 1.x is above every 0.x.
+describe("pgvectorVersion / pgvectorAtLeast", () => {
+  const withVersion = (installed: string | null) =>
+    analysis({
+      extensions:
+        installed === null ? [] : [{ name: "vector", installed, latest: "0.8.7", outdated: false }],
+    });
+
+  test.each([
+    ["0.6.2", false, false],
+    ["0.7.0", true, false],
+    ["0.7.4", true, false],
+    ["0.8.0", true, true],
+    ["0.8.7", true, true],
+    ["1.0.0", true, true],
+    ["1.2", true, true],
+  ] as [string, boolean, boolean][])("%s: halfvec %p, iterative scans %p", (v, half, iter) => {
+    expect(pgvectorAtLeast(withVersion(v), 0, 7)).toBe(half);
+    expect(pgvectorAtLeast(withVersion(v), 0, 8)).toBe(iter);
+  });
+
+  test("a missing or unparseable version is null, not false", () => {
+    expect(pgvectorAtLeast(withVersion(null), 0, 7)).toBeNull();
+    expect(
+      pgvectorAtLeast(analysis({ extensions: [{ name: "vector", installed: null }] }), 0, 8),
+    ).toBeNull();
+    expect(pgvectorAtLeast(withVersion("devel"), 0, 7)).toBeNull();
+    expect(pgvectorVersion(withVersion(null))).toBeNull();
+  });
+
+  test("the parsed text is kept for the evidence line", () => {
+    expect(pgvectorVersion(withVersion("0.8.7"))).toEqual({ text: "0.8.7", major: 0, minor: 8 });
+  });
+
+  test("an extension row for another extension is ignored", () => {
+    const a = analysis({
+      extensions: [{ name: "pg_trgm", installed: "1.6", latest: "1.6", outdated: false }],
+    });
+    expect(pgvectorAtLeast(a, 0, 7)).toBeNull();
   });
 });

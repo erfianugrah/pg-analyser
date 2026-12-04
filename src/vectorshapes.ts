@@ -13,10 +13,14 @@
  *     inside kept the index), so the matcher keys on the shape. A plain EXPLAIN
  *     of each shape on a 40,000-row table confirmed it, and added the alias form
  *     (`SELECT 1 - (a <=> b) AS s ... ORDER BY s DESC`, a seq scan like the
- *     expression itself) and OFFSET 5 (a fence like OFFSET 0).
+ *     expression itself) and OFFSET 5 (a fence like OFFSET 0). A second EXPLAIN
+ *     pass (2026-12-04) added a keyword-less CTE read twice (materialized by
+ *     Postgres) and an outer ORDER BY on a `1 - distance` alias defined in a
+ *     subquery or CTE; a bare-distance alias ordered ascending kept the index.
  *   hnsw_partial_never_scanned - partial HNSW indexes with idx_scan 0.
  *   filtered_vector_query - the existing finding, now with the iterative-scan
- *     remedy gated on the installed pgvector version.
+ *     remedy gated on the installed pgvector version, and raised only for a
+ *     statement that names a table with an hnsw/ivfflat index.
  *
  * pg_stat_statements stores constants as $n: `OFFSET 0` reads `offset $2` and
  * `1 - (x <=> y)` reads `$1 - (x <=> $2)`, so the matcher cannot tell OFFSET 0
@@ -32,10 +36,14 @@ import { fmtWindow, stmtCaveat, tableCaveat, tableWindow } from "./statswindow.t
 
 // --- the text matcher --------------------------------------------------------
 
-export type NoIndexShape = "materialized_cte" | "offset_subquery" | "order_by_expression";
+export type NoIndexShape =
+  | "materialized_cte"
+  | "shared_cte"
+  | "offset_subquery"
+  | "order_by_expression";
 export interface ShapeHit {
   shape: NoIndexShape;
-  /** CTE name (materialized_cte) or output alias (order_by_expression); "" otherwise. */
+  /** CTE name (materialized_cte, shared_cte) or output alias (order_by_expression); "" otherwise. */
   detail: string;
 }
 
@@ -85,6 +93,8 @@ function cleanSql(sql: string): string {
 interface Scope {
   /** Index of the opening paren in the cleaned text; -1 for the whole statement. */
   open: number;
+  /** `open` of the enclosing group; -1 when it is the statement itself. */
+  parent: number;
   /** First character after the paren; the scope's text is [start, end). */
   start: number;
   end: number;
@@ -96,8 +106,8 @@ interface Scope {
 
 /** The statement itself and every parenthesised group, each with its own top level exposed. */
 function scopesOf(t: string): Scope[] {
-  const found: { open: number; end: number; closed: boolean }[] = [
-    { open: -1, end: t.length, closed: true },
+  const found: { open: number; parent: number; end: number; closed: boolean }[] = [
+    { open: -1, parent: -1, end: t.length, closed: true },
   ];
   const stack: number[] = [];
   for (let i = 0; i < t.length; i++) {
@@ -105,10 +115,12 @@ function scopesOf(t: string): Scope[] {
     if (c === "(") stack.push(i);
     else if (c === ")") {
       const open = stack.pop();
-      if (open !== undefined) found.push({ open, end: i, closed: true });
+      if (open !== undefined)
+        found.push({ open, parent: stack[stack.length - 1] ?? -1, end: i, closed: true });
     }
   }
-  for (const open of stack) found.push({ open, end: t.length, closed: false });
+  for (const [k, open] of stack.entries())
+    found.push({ open, parent: stack[k - 1] ?? -1, end: t.length, closed: false });
   return found.map((g) => {
     let depth = 0;
     let masked = "";
@@ -140,6 +152,8 @@ function selectList(t: string, s: Scope): { text: string; masked: string } | nul
 }
 
 const hasTop = (s: Scope, re: RegExp) => re.test(s.masked);
+const ORDER_BY = /\border\s+by\b/;
+const LIMIT = /\blimit\b/;
 
 /** The first ORDER BY key of a scope (original text, direction stripped), or null. */
 function firstOrderKey(t: string, s: Scope): string | null {
@@ -166,13 +180,100 @@ function aliasOf(item: string): string | null {
   return m?.[1] ? m[1].replace(/"/g, "") : null;
 }
 
+/** The items of a scope's top-level SELECT list (original text), split at top-level commas. */
+function selectItems(t: string, s: Scope): string[] {
+  const list = selectList(t, s);
+  if (!list) return [];
+  let at = 0;
+  return list.masked.split(",").map((piece) => {
+    const item = list.text.slice(at, at + piece.length);
+    at += piece.length + 1;
+    return item;
+  });
+}
+
+/** Output aliases of a scope's select list that are a constant minus the distance. */
+function similarityAliases(t: string, s: Scope): string[] {
+  const out: string[] = [];
+  for (const item of selectItems(t, s)) {
+    const alias = aliasOf(item);
+    if (alias && CONST_MINUS.test(item) && DIST_OP.test(item)) out.push(alias);
+  }
+  return out;
+}
+
+/** A group that feeds the scope around it: a subquery in FROM/JOIN or a CTE body. */
+function feedsOuter(t: string, s: Scope): boolean {
+  const prefix = t.slice(Math.max(0, s.open - 40), s.open);
+  return (
+    /(?:\bfrom|\bjoin|\blateral|,)\s*$/.test(prefix) ||
+    /\bas\s+(?:not\s+materialized\s*)?$/.test(prefix)
+  );
+}
+
+/** Each FROM clause at a scope's top level: its text and offset in the scope's masked text. */
+function fromClauses(masked: string): { text: string; at: number }[] {
+  const out: { text: string; at: number }[] = [];
+  for (const m of masked.matchAll(/(?<!\bdistinct\s+)\bfrom\b/g)) {
+    const at = m.index + m[0].length;
+    const stop = masked
+      .slice(at)
+      .search(
+        /\b(where|group|order|limit|offset|having|window|union|intersect|except|fetch|for|returning|select)\b/,
+      );
+    out.push({ text: masked.slice(at, stop < 0 ? masked.length : at + stop), at });
+  }
+  return out;
+}
+
+/** How often the CTE `name` (defined by `def`) is read as a table after its definition. */
+function cteReads(scopes: Scope[], def: Scope, name: string): number {
+  const ref = new RegExp(`(?:^\\s*|\\bjoin\\s+|,\\s*)(?:only\\s+)?${esc(name)}(?![\\w$."(])`, "g");
+  let n = 0;
+  for (const p of scopes)
+    for (const c of fromClauses(p.masked))
+      for (const m of c.text.matchAll(ref))
+        if (p.start + c.at + m.index + m[0].length > def.end) n++;
+  return n;
+}
+
+/** `WITH name [(cols)] AS (` or `, name AS (` with no MATERIALIZED keyword: the CTE name. */
+const CTE_HEAD = /(?:\bwith\s+|,\s*)("[^"]+"|[a-z_][\w$]*)(?:\s*\([^()]*\))?\s+as\s*$/;
+
+/**
+ * Keyword-less CTEs that return the distance and are read more than once:
+ * Postgres inlines a CTE only when it is read once (or NOT MATERIALIZED), so
+ * these are materialized like the MATERIALIZED form (local EXPLAIN: a CTE Scan
+ * over a Seq Scan for a self join, a scalar subquery, UNION ALL, a comma join
+ * and a chain; the same bodies read once or NOT MATERIALIZED kept the index).
+ * RECURSIVE statements are not judged.
+ */
+function sharedCtes(
+  t: string,
+  scopes: Scope[],
+  returnsDistance: (s: Scope) => boolean,
+): ShapeHit[] {
+  if (/\bwith\s+recursive\b/.test(t)) return [];
+  const hits: ShapeHit[] = [];
+  for (const s of scopes) {
+    if (s.open < 0 || !s.closed || !/^\s*select\b/.test(s.masked)) continue;
+    const name = CTE_HEAD.exec(t.slice(Math.max(0, s.open - 160), s.open))?.[1];
+    if (!name || !returnsDistance(s) || hasTop(s, ORDER_BY) || hasTop(s, LIMIT)) continue;
+    if (cteReads(scopes, s, name) >= 2) hits.push({ shape: "shared_cte", detail: name });
+  }
+  return hits;
+}
+
 /**
  * Shapes in one statement's text that cannot use an index ordered by the
  * distance. Conservative on purpose: a scope whose closing paren is missing
- * (text cut at the plane's length) is not judged, a MATERIALIZED CTE with an
- * ORDER BY or LIMIT inside is the index-friendly form, and an alias of the
- * bare distance is fine. Not detected: a CTE referenced twice (implicitly
- * materialized), and an outer ORDER BY on an alias defined in a subquery.
+ * (text cut at the plane's length) is not judged, a CTE with an ORDER BY or
+ * LIMIT inside is the index-friendly form, and an alias of the bare distance
+ * is fine. A keyword-less CTE read twice is implicitly materialized
+ * (shared_cte), and an outer ORDER BY on an alias that a subquery or CTE
+ * defines as a constant minus the distance is the same expression the S7
+ * shape orders by. Not detected: ORDER BY the bare distance DESC, and a CTE
+ * read twice that returns the vector column instead of the distance.
  */
 export function noIndexShapes(query: string): ShapeHit[] {
   if (!DIST_OP.test(query)) return [];
@@ -196,20 +297,18 @@ export function noIndexShapes(query: string): ShapeHit[] {
     const s = scopes.find((x) => x.open === open);
     if (!s?.closed) continue;
     materialized.add(open);
-    if (returnsDistance(s) && !hasTop(s, /\border\s+by\b/) && !hasTop(s, /\blimit\b/))
+    if (returnsDistance(s) && !hasTop(s, ORDER_BY) && !hasTop(s, LIMIT))
       add({ shape: "materialized_cte", detail: m[1] ?? "" });
   }
+  for (const h of sharedCtes(t, scopes, returnsDistance)) add(h);
 
   for (const s of scopes) {
     if (s.open < 0 || !s.closed || materialized.has(s.open)) continue;
     if (!/^\s*select\b/.test(s.masked)) continue;
-    const prefix = t.slice(Math.max(0, s.open - 40), s.open);
-    const subquery = /(?:\bfrom|\bjoin|\blateral|,)\s*$/.test(prefix);
-    const cte = /\bas\s+(?:not\s+materialized\s*)?$/.test(prefix);
     if (
-      (subquery || cte) &&
+      feedsOuter(t, s) &&
       returnsDistance(s) &&
-      !hasTop(s, /\border\s+by\b/) &&
+      !hasTop(s, ORDER_BY) &&
       hasTop(s, /\boffset\s+(?:\$\d+|\d+)\b/)
     )
       add({ shape: "offset_subquery", detail: "" });
@@ -223,16 +322,24 @@ export function noIndexShapes(query: string): ShapeHit[] {
       continue;
     }
     const alias = /^(?:[a-z_][\w$]*\.)?("[^"]+"|[a-z_][\w$]*)$/.exec(key)?.[1]?.replace(/"/g, "");
-    const list = alias ? selectList(t, s) : null;
-    if (!alias || !list) continue;
-    // split the select list at its top-level commas (the masked copy has none nested)
-    let at = 0;
-    for (const piece of list.masked.split(",")) {
-      const item = list.text.slice(at, at + piece.length);
-      at += piece.length + 1;
-      if (aliasOf(item) === alias && CONST_MINUS.test(item) && DIST_OP.test(item))
-        add({ shape: "order_by_expression", detail: alias });
-    }
+    if (!alias) continue;
+    // the alias may be defined in this scope's own select list, or by a subquery
+    // or CTE it reads from; a source that does its own ORDER BY or LIMIT is the
+    // index-friendly form (the sort outside sees only its rows)
+    const sources = [
+      s,
+      ...scopes.filter(
+        (c) =>
+          c.parent === s.open &&
+          c.closed &&
+          /^\s*select\b/.test(c.masked) &&
+          feedsOuter(t, c) &&
+          !hasTop(c, ORDER_BY) &&
+          !hasTop(c, LIMIT),
+      ),
+    ];
+    if (sources.some((src) => similarityAliases(t, src).includes(alias)))
+      add({ shape: "order_by_expression", detail: alias });
   }
   return hits;
 }
@@ -274,12 +381,26 @@ const predicateOf = (r: SqlRow) =>
 const vectorIndexesOn = (a: Analysis, query: string): SqlRow[] =>
   a.sql.vectorIndexes.filter((r) => namesTable(query, String(r.schema), String(r.table)));
 
-/** pgvector's installed version from the extension inventory, or null. */
-function pgvectorVersion(a: Analysis): { text: string; major: number; minor: number } | null {
+/** pgvector's installed version from the extension inventory, or null when not collected or unparseable. */
+export function pgvectorVersion(
+  a: Analysis,
+): { text: string; major: number; minor: number } | null {
   const row = a.sql.extensions.find((r) => r.name === "vector");
   const m = /^(\d+)\.(\d+)/.exec(String(row?.installed ?? ""));
   if (!row || !m) return null;
   return { text: String(row.installed), major: Number(m[1]), minor: Number(m[2]) };
+}
+
+/**
+ * Whether the installed pgvector is at least major.minor, or null when the
+ * version was not collected. Compares the pair, so 1.x is above every 0.x
+ * (a "0.<minor>" parse read 1.0.0 as unavailable, work-pg-analyser#73). Gates
+ * used: halfvec from 0.7.0, iterative index scans from 0.8.0.
+ */
+export function pgvectorAtLeast(a: Analysis, major: number, minor: number): boolean | null {
+  const v = pgvectorVersion(a);
+  if (!v) return null;
+  return v.major > major || (v.major === major && v.minor >= minor);
 }
 
 /**
@@ -315,6 +436,8 @@ const snippet = (r: SqlRow) => String(r.query ?? "").slice(0, 110);
 const SHAPE_TEXT: Record<NoIndexShape, (h: ShapeHit) => string> = {
   materialized_cte: (h) =>
     `the materialized CTE ${h.detail || "(unnamed)"} returns the distance for every row, with no ORDER BY or LIMIT inside it`,
+  shared_cte: (h) =>
+    `the CTE ${h.detail || "(unnamed)"} is read more than once, so Postgres materializes it, and it returns the distance for every row, with no ORDER BY or LIMIT inside it`,
   offset_subquery: () =>
     "a subquery returns the distance for every row and ends in OFFSET (the stored text shows OFFSET $n, so OFFSET 0 and any other offset read the same; both keep the subquery from being flattened)",
   order_by_expression: (h) =>
@@ -447,7 +570,7 @@ function iterativeAdvice(a: Analysis, rows: SqlRow[]): string | null {
   const ivf = on.filter((r) => r.method === "ivfflat");
   if (!globalHnsw.length && !ivf.length) return null;
   const ver = pgvectorVersion(a);
-  const supported = ver ? ver.major > 0 || ver.minor >= 8 : null;
+  const supported = pgvectorAtLeast(a, 0, 8);
   const parts: string[] = [];
   if (globalHnsw.length) {
     parts.push(
@@ -476,9 +599,15 @@ function iterativeAdvice(a: Analysis, rows: SqlRow[]): string | null {
 
 function filteredFinding(a: Analysis): Finding | null {
   // pg_stat_statements text for statements that carry a distance operator and a
-  // WHERE, while ANN indexes exist (without any, pgvector_unindexed covers it).
-  const rows = vectorCandidates(a, false).filter((r) => /\bwhere\b/i.test(String(r.query ?? "")));
-  if (!rows.length || !a.sql.vectorIndexes.length) return null;
+  // WHERE and name a table with an hnsw/ivfflat index (without any index,
+  // pgvector_unindexed covers it). `<->` and `<#>` are also pg_trgm and PostGIS
+  // operators, so the operator alone does not make a vector search
+  // (work-pg-analyser#72); the named-table gate is the one the shape finding uses.
+  const rows = vectorCandidates(a, false).filter((r) => {
+    const q = String(r.query ?? "");
+    return /\bwhere\b/i.test(q) && vectorIndexesOn(a, q).length > 0;
+  });
+  if (!rows.length) return null;
   const n = rows.length;
   const advice = iterativeAdvice(a, rows);
   return {

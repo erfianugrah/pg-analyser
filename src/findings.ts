@@ -44,7 +44,7 @@ import {
 import { timeoutRiskFinding } from "./stmttimeout.ts";
 import { tableChurnFinding } from "./tablechurn.ts";
 import { topQueryFinding } from "./topquery.ts";
-import { vectorShapeFindings } from "./vectorshapes.ts";
+import { pgvectorAtLeast, vectorShapeFindings } from "./vectorshapes.ts";
 
 export { parseIntervalDays };
 
@@ -3466,9 +3466,7 @@ export function deriveFindings(a: Analysis): Finding[] {
   // at least vectorIndexEconMinBytes (a tiny index on a tiny table is not storage).
   const vIdx = a.sql.vectorIndexes;
   if (vIdx.length) {
-    const vecExt = a.sql.extensions.find((r) => r.name === "vector");
-    const vecVer = /^0\.(\d+)/.exec(String(vecExt?.installed ?? ""));
-    const halfvecAvailable = vecVer ? Number(vecVer[1]) >= 7 : false;
+    const halfvecAvailable = pgvectorAtLeast(a, 0, 7) === true;
     const big = vIdx.filter(
       (r) =>
         num(r.index_bytes) > 0 &&

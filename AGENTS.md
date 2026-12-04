@@ -683,8 +683,9 @@ src/
                  disk_throughput_high; freezelog.ts now owns
                  wraparound_log_warning.
   vectorshapes.ts pgvector findings from collected data (2026-12-04): the pure
-                 text matcher `noIndexShapes` (MATERIALIZED CTE / OFFSET
-                 subquery / ORDER BY a constant minus the distance), then
+                 text matcher `noIndexShapes` (MATERIALIZED CTE / keyword-less
+                 CTE read twice / OFFSET subquery / ORDER BY a constant minus
+                 the distance, also through a subquery or CTE alias), then
                  `vector_query_no_index_shape`, `hnsw_partial_never_scanned` and
                  the `filtered_vector_query` finding (moved here from findings.ts,
                  now with the version-gated iterative-scan advice), returned by
@@ -875,11 +876,33 @@ the lab did not run):
   table added: the output-alias form (`SELECT 1 - (a <=> q) AS s ... ORDER BY s
   DESC`) and the parenthesised expression are seq scans like S7; `OFFSET 5` fences
   like `OFFSET 0`; a keyword-less CTE referenced once is inlined (index) and
-  referenced twice is materialized (seq scan, not detected); a similarity column
+  referenced twice is materialized (seq scan; matched as `shared_cte` since
+  2026-12-04, see the next entry); a similarity column
   in the select list with the bare distance in ORDER BY keeps the index, and so
   does a `1 - distance` threshold in WHERE; a filtered MATERIALIZED CTE used the
   filter column's B-tree. The pgvector README's own iterative-scan CTE (ORDER BY
   the alias with LIMIT inside) kept the index.
+- **Second EXPLAIN pass for the two unmatched shapes (work-pg-analyser#70,
+  2026-12-04).** Image `pgvector/pgvector:0.8.7-pg17` (PostgreSQL 17.12), a
+  40,000 x 16 table, `hnsw (e vector_cosine_ops)`, ANALYZE, plain EXPLAIN with a
+  literal query vector (plans only, nothing timed). A subquery that returns
+  `1 - (e <=> q) AS s`, outer `ORDER BY s DESC`: Seq Scan + Sort, also with the
+  qualified key `x.s`, with an outer `WHERE s > 0.5`, and through a CTE read once.
+  The same subquery returning the bare `e <=> q AS d` with `ORDER BY d`: Index
+  Scan, also with an outer `WHERE d < 0.5`, joined to another table, and through a
+  CTE read once or read once from a subquery of the main query. `ORDER BY d DESC`
+  on the bare alias is a Seq Scan + Sort (descending distance, a shape the
+  matcher does not cover). A `1 - dist` alias whose subquery does its own
+  `ORDER BY e <=> q LIMIT 100`: Index Scan inside, the outer sort sees 100 rows.
+  A keyword-less CTE returning the distance and read twice (self join, scalar
+  subquery, UNION ALL, comma join, a chain read by a later CTE and the main
+  query, and a `1 - dist` body): CTE Scan over a Seq Scan every time; the same
+  body NOT MATERIALIZED and read twice: Nested Loop over an Index Scan; read twice
+  with `ORDER BY e <=> q LIMIT 100` inside: Index Scan inside the CTE. A CTE
+  read twice that returns the vector column, with the distance computed in the
+  outer ORDER BY, is also CTE Scan over Seq Scan; it is a different shape and not
+  matched. `noIndexShapes` matches the losing forms (`shared_cte`, and the
+  subquery/CTE alias through `order_by_expression`) and leaves the others unmatched.
 - **pg_stat_statements text.** Constants become `$n` (`OFFSET 0` -> `offset
   $2`, `1 - (x <=> y)` -> `$1 - (x <=> $2)`), so the stored text cannot tell
   OFFSET 0 from OFFSET 20. When ORDER BY repeats a select-list expression that
@@ -888,9 +911,13 @@ the lab did not run):
   `'[0.1,0.2,...]'` to `'[..]'` before cutting the text at 1000 chars (the
   top-N planes cut at 160). The `<->` / `<#>` operators are also PostGIS and
   pg_trgm operators, so `vector_query_no_index_shape` counts a statement only
-  when it names a table with an hnsw/ivfflat index in `vectorIndexes`;
-  `filtered_vector_query` requires only that some vector index exists, so it
-  can fire on a pg_trgm statement (work-pg-analyser#72).
+  when it names a table with an hnsw/ivfflat index in `vectorIndexes`, and
+  `filtered_vector_query` applies the same gate (`vectorIndexesOn`; until
+  2026-12-04 it required only that some vector index existed anywhere, so an
+  unrelated pg_trgm statement with a WHERE raised it, work-pg-analyser#72).
+  Both findings and the halfvec / iterative-scan gates read the pgvector
+  version through `pgvectorAtLeast` (a major.minor comparison; the halfvec
+  check had parsed `0.<minor>` only and read 1.x as unavailable, #73).
 - **Corroboration by blocks.** `shared_blks_hit + shared_blks_read` per call
   against `pg_table_size / 8192`: the lab's shape read 20,000 of the table's
   20,000 blocks. `vector_query_no_index_shape` is attribution (low) from the
